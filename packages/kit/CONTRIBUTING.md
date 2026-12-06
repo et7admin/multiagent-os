@@ -4,7 +4,7 @@ Thank you for contributing. This repository is under active remediation and foll
 
 ## Code of Conduct
 
-All contributors are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md).
+All contributors are expected to uphold our [Code of Conduct](../../CODE_OF_CONDUCT.md).
 
 ## Development Setup
 
