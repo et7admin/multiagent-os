@@ -1,0 +1,99 @@
+# EXAMPLE ONLY. This file is inactive: GitHub runs workflows only from .github/workflows/*.yml
+# (or .yaml). To use it, copy it to .github/workflows/factory-intake.yml in the repository the
+# factory works on, then read every comment below.
+#
+# What it does: on a schedule, run `factory intake` to find open issues carrying the factory
+# label, then `factory run` for each one. Gates pause the run and post the question on the
+# issue (--post). A human answers on the issue and resumes the run (`factory resume`) from a
+# machine that has the run records, or lets the next scheduled run pick up new issues.
+#
+# IMPORTANT LIMIT: run records live in `.factory/runs/` on the runner and a hosted runner is
+# thrown away after the job. A run that pauses at a gate cannot be resumed from another
+# machine unless you persist that folder yourself (cache or artifact upload; not done here).
+# For a full human-in-the-loop flow, run the factory from a machine you keep.
+#
+# SECRETS (Settings > Secrets and variables > Actions):
+#   ANTHROPIC_API_KEY, OPENAI_API_KEY  only the keys for the harnesses your workers use. Check each
+#                                      CLI's own documentation for how it signs in non-interactively;
+#                                      this example assumes an API key in the environment works.
+#   GITHUB_TOKEN                       provided automatically. Pull requests it opens do NOT trigger
+#                                      other workflows (a GitHub rule). Use a fine-grained token
+#                                      or a GitHub App if CI must run on the factory's draft PRs.
+#
+# COST AND RISK:
+#   * Every issue costs real money: several agent calls per stage, plus retries and review loops.
+#   * `--limit 1` below caps spend per scheduled run. Raise it deliberately.
+#   * Anyone who can add the factory label to an issue can steer an agent. Restrict label
+#     permissions and keep the human gates.
+#   * The job gets write access (push, PRs, issue comments). Run it on a repository where that is
+#     acceptable, ideally with branch protection that requires a human review to merge.
+#   * The builtin engine is not a sandbox. See SECURITY.md.
+#   * `--publish` pushes branches and opens DRAFT PRs. Remove it to keep everything local to the
+#     runner (useless on a throwaway runner, so only do that for a dry experiment).
+
+name: factory-intake
+
+on:
+  schedule:
+    - cron: "17 6 * * 1-5"   # weekdays, 06:17 UTC. Pick an off-peak minute.
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Maximum issues to start"
+        default: "1"
+
+permissions:
+  contents: write         # push the factory's branch
+  pull-requests: write    # open the draft PR
+  issues: write           # post gate questions with --post
+
+concurrency:
+  group: factory-intake   # never run two intakes at once
+  cancel-in-progress: false
+
+jobs:
+  intake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      LIMIT: ${{ github.event.inputs.limit || '1' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the factory needs history to branch and diff
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the factory and the agent CLIs
+        run: |
+          # Replace with how you install multiagent-factory (it is not on PyPI yet), for example
+          # a pinned git reference or a vendored copy:
+          python -m pip install .
+          # Install the agent CLIs your workers use (claude, codex and/or agy), pinned to a version
+          # you have tested. Left out on purpose: the install command depends on the CLI.
+
+      - name: Check the setup
+        run: factory doctor
+
+      - name: Run intake
+        run: |
+          set -u
+          numbers="$(factory intake --limit "$LIMIT" --json | python -c 'import json, sys; print(" ".join(str(i["number"]) for i in json.load(sys.stdin)["issues"]))')"
+          failed=0
+          for n in $numbers; do
+            echo "::group::issue #$n"
+            code=0
+            factory run --issue "$n" --post --publish --json || code=$?
+            echo "::endgroup::"
+            # 0 = handed off or ended, 10 = waiting on a human (normal). Anything else is a failure.
+            if [ "$code" -ne 0 ] && [ "$code" -ne 10 ]; then
+              echo "::error::issue #$n finished with exit code $code"
+              failed=1
+            fi
+          done
+          exit "$failed"

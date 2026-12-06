@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Testing and linting
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# Run records (they can hold prompts, agent output and secrets)
+.factory/
+.multiagent-kit/
+.agents/lanes/progress_*.json
+
+# Secrets
+.env
+.env.local
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

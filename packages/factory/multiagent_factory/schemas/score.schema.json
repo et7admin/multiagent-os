@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "multiagent-factory scorer verdict",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["label", "reason"],
+  "properties": {
+    "label": {
+      "type": "string",
+      "description": "One of the labels the scorer defines. The factory replaces this with an enum at run time."
+    },
+    "reason": {
+      "type": "string",
+      "description": "One or two sentences of evidence for the label."
+    }
+  }
+}

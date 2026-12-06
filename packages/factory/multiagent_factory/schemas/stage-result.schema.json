@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "multiagent-factory stage result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["route", "summary", "outputs", "questions"],
+  "properties": {
+    "route": {
+      "type": "string",
+      "description": "The chosen route: one of the stage's allowed 'to' values. Empty at a human gate."
+    },
+    "summary": {
+      "type": "string",
+      "description": "A short factual report of what was done and found."
+    },
+    "outputs": {
+      "type": "array",
+      "description": "Named results for later stages, as name/value pairs.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "value"],
+        "properties": {
+          "name": { "type": "string" },
+          "value": { "type": "string" }
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "description": "Questions a human must answer. Empty when there are none.",
+      "items": { "type": "string" }
+    }
+  }
+}

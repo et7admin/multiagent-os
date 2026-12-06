@@ -1,0 +1,15 @@
+test_cmd = "python -m pytest -q"
+protected = [
+    ".agents/**",
+    "tests/**",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    ".github/**",
+    "pytest.ini",
+    "tox.ini",
+    "setup.cfg",
+    "ruff.toml",
+    ".ruff.toml",
+    "mypy.ini",
+]

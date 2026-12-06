@@ -1,0 +1,268 @@
+"""Agent harnesses: how the factory talks to ``claude``, ``codex`` and ``agy``.
+
+Every harness takes the prompt on stdin, runs without a shell and is killed (whole
+process tree) on timeout. Tests inject a fake harness through :data:`HarnessFactory`;
+production code never imports test doubles.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Protocol
+
+from multiagent_factory.proc import ProcResult, ProcRunner, run_process
+
+HarnessResult = ProcResult
+READ_ONLY_TOOLS = "Read,Glob,Grep"
+
+
+class HarnessError(Exception):
+    """The harness ran but reported an error. Maps to ``worker_failed``."""
+
+
+class OutputInvalid(Exception):
+    """The harness finished but its output is not the expected JSON. Maps to ``worker_output_invalid``."""
+
+
+class Harness(Protocol):
+    """One agent CLI."""
+
+    name: str
+
+    def locate(self) -> str | None:
+        """Absolute path of the executable, or None when it is not installed."""
+
+    def auth_status(self) -> tuple[bool, str] | None:
+        """``(signed_in, detail)`` or None when the CLI offers no status command."""
+
+    def invoke(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        timeout: int,
+        schema: dict[str, object] | None,
+        model: str | None,
+        writable: bool = False,
+    ) -> HarnessResult:
+        """Run one prompt. ``writable`` is only true for the builtin implement engine."""
+
+    def extract(self, result: HarnessResult) -> dict[str, object]:
+        """Pull the JSON object out of a finished invocation."""
+
+
+HarnessFactory = Callable[[str], Harness]
+
+
+def last_json_object(text: str) -> dict[str, object] | None:
+    """Return the last top-level JSON object found in ``text`` (prose around it is ignored)."""
+    decoder = json.JSONDecoder()
+    found: dict[str, object] | None = None
+    pos = 0
+    while True:
+        idx = text.find("{", pos)
+        if idx == -1:
+            return found
+        try:
+            value, end = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError:
+            pos = idx + 1
+            continue
+        if isinstance(value, dict):
+            found = value
+        pos = end
+
+
+def _compact(schema: dict[str, object]) -> str:
+    return json.dumps(schema, separators=(",", ":"))
+
+
+class _BaseHarness:
+    name = ""
+    binary = ""
+
+    def __init__(
+        self,
+        runner: ProcRunner = run_process,
+        which: Callable[[str], str | None] = shutil.which,
+    ) -> None:
+        self._runner = runner
+        self._which = which
+
+    def locate(self) -> str | None:
+        return self._which(self.binary)
+
+    def _exe(self) -> str:
+        found = self.locate()
+        if found is None:
+            raise HarnessError(f"{self.binary!r} is not on PATH")
+        return found
+
+    def auth_status(self) -> tuple[bool, str] | None:
+        return None
+
+    def _status_command(self, argv_tail: list[str]) -> tuple[bool, str]:
+        exe = self._exe()
+        result = self._runner([exe, *argv_tail], timeout=60)
+        text = (result.stdout or result.stderr).strip().splitlines()
+        detail = text[0] if text else f"exit {result.exit_code}"
+        return result.exit_code == 0 and not result.timed_out, detail
+
+    def extract(self, result: HarnessResult) -> dict[str, object]:
+        data = last_json_object(result.stdout)
+        if data is None:
+            raise OutputInvalid(f"{self.name} output contains no JSON object")
+        return data
+
+
+class ClaudeHarness(_BaseHarness):
+    """``claude -p`` with a JSON schema and an envelope parser."""
+
+    name = "claude"
+    binary = "claude"
+
+    def auth_status(self) -> tuple[bool, str] | None:
+        return self._status_command(["auth", "status"])
+
+    def build_argv(
+        self, exe: str, *, schema: dict[str, object] | None, model: str | None, writable: bool
+    ) -> list[str]:
+        """The exact argv used for an invocation (exposed for tests)."""
+        argv = [exe, "-p", "--output-format", "json"]
+        if schema is not None:
+            argv += ["--json-schema", _compact(schema)]
+        argv += ["--permission-mode", "acceptEdits", "--no-session-persistence"]
+        if model:
+            argv += ["--model", model]
+        if not writable:
+            argv += ["--tools", READ_ONLY_TOOLS]
+        return argv
+
+    def invoke(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        timeout: int,
+        schema: dict[str, object] | None,
+        model: str | None,
+        writable: bool = False,
+    ) -> HarnessResult:
+        argv = self.build_argv(self._exe(), schema=schema, model=model, writable=writable)
+        return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout)
+
+    def extract(self, result: HarnessResult) -> dict[str, object]:
+        try:
+            envelope = json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            raise OutputInvalid(f"claude output is not a JSON envelope: {exc}") from exc
+        if not isinstance(envelope, dict):
+            raise OutputInvalid("claude output envelope is not a JSON object")
+        if envelope.get("is_error") is True:
+            raise HarnessError(f"claude reported an error: {envelope.get('result', 'no detail')}")
+        structured = envelope.get("structured_output")
+        if isinstance(structured, dict):
+            return structured
+        text = envelope.get("result")
+        if isinstance(text, str):
+            data = last_json_object(text)
+            if data is not None:
+                return data
+        raise OutputInvalid("claude envelope has no structured_output and no JSON in 'result'")
+
+
+class CodexHarness(_BaseHarness):
+    """``codex exec`` reading the prompt from stdin."""
+
+    name = "codex"
+    binary = "codex"
+
+    def auth_status(self) -> tuple[bool, str] | None:
+        return self._status_command(["login", "status"])
+
+    def build_argv(
+        self, exe: str, *, schema_file: Path | None, model: str | None, writable: bool
+    ) -> list[str]:
+        """The exact argv used for an invocation (exposed for tests)."""
+        sandbox = "workspace-write" if writable else "read-only"
+        argv = [exe, "exec", "-", "--sandbox", sandbox, "--ephemeral"]
+        if schema_file is not None:
+            argv += ["--output-schema", str(schema_file)]
+        if model:
+            argv += ["-m", model]
+        return argv
+
+    def invoke(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        timeout: int,
+        schema: dict[str, object] | None,
+        model: str | None,
+        writable: bool = False,
+    ) -> HarnessResult:
+        exe = self._exe()
+        with tempfile.TemporaryDirectory(prefix="factory-schema-") as tmp:
+            schema_file: Path | None = None
+            if schema is not None:
+                schema_file = Path(tmp) / "schema.json"
+                schema_file.write_text(json.dumps(schema), encoding="utf-8")
+            argv = self.build_argv(exe, schema_file=schema_file, model=model, writable=writable)
+            return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout)
+
+
+class AgyHarness(_BaseHarness):
+    """``agy -p`` reading the prompt from stdin."""
+
+    name = "agy"
+    binary = "agy"
+
+    def build_argv(self, exe: str, *, model: str | None, writable: bool) -> list[str]:
+        """The exact argv used for an invocation (exposed for tests)."""
+        argv = [exe, "-p"]
+        if model:
+            argv += ["--model", model]
+        if writable:
+            argv += ["--mode", "accept-edits"]
+        return argv
+
+    def invoke(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        timeout: int,
+        schema: dict[str, object] | None,
+        model: str | None,
+        writable: bool = False,
+    ) -> HarnessResult:
+        argv = self.build_argv(self._exe(), model=model, writable=writable)
+        return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout)
+
+
+_HARNESS_CLASSES: Mapping[str, type[ClaudeHarness] | type[CodexHarness] | type[AgyHarness]] = {
+    "claude": ClaudeHarness,
+    "codex": CodexHarness,
+    "agy": AgyHarness,
+}
+
+
+def default_harness_factory(
+    runner: ProcRunner = run_process,
+    which: Callable[[str], str | None] = shutil.which,
+) -> HarnessFactory:
+    """Build the production :data:`HarnessFactory`."""
+
+    def make(name: str) -> Harness:
+        try:
+            cls = _HARNESS_CLASSES[name]
+        except KeyError:
+            raise HarnessError(f"unknown harness {name!r}") from None
+        return cls(runner=runner, which=which)
+
+    return make

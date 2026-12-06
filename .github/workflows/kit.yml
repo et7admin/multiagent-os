@@ -1,0 +1,189 @@
+name: kit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: packages/kit
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }} - Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install locked development dependencies
+        run: python -m pip install --no-deps -r requirements-dev.txt
+
+      - name: Install editable package
+        run: python -m pip install --no-build-isolation --no-deps -e .
+
+      - name: Run ruff linter
+        run: python -m ruff check .
+
+      - name: Run ruff format check
+        run: python -m ruff format --check .
+
+      - name: Run strict mypy type check
+        run: python -m mypy
+
+      - name: Run pytest in random order over tests and acceptance
+        run: python -m pytest -q -p randomly tests acceptance
+
+      - name: Check documentation integrity
+        run: multiagent-kit docs check
+
+      - name: Build wheel and install into fresh virtual environment
+        shell: python
+        run: |
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import venv
+          import zipfile
+
+          temp_root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          wheel_dist = temp_root / "mak-wheel-dist"
+          subprocess.run(
+              [
+                  sys.executable,
+                  "-m",
+                  "build",
+                  "--wheel",
+                  "--no-isolation",
+                  "--outdir",
+                  str(wheel_dist),
+              ],
+              check=True,
+          )
+          wheels = sorted(wheel_dist.glob("*.whl"))
+          assert wheels, f"No wheel produced in {wheel_dist}"
+          wheel_path = wheels[-1].resolve()
+          tracked_kit = {
+              ln.strip()
+              for ln in subprocess.check_output(
+                  ["git", "ls-files", "kit"], text=True
+              ).splitlines()
+              if ln.strip()
+          }
+          with zipfile.ZipFile(wheel_path) as zf:
+              names = set(zf.namelist())
+          missing_kit = sorted(tracked_kit - names)
+          assert not missing_kit, f"Missing kit files in {wheel_path}: {missing_kit}"
+
+          venv_dir = temp_root / "mak-wheel-venv"
+          venv.create(venv_dir, with_pip=True, clear=True)
+          py = (
+              venv_dir / "Scripts" / "python.exe"
+              if os.name == "nt"
+              else venv_dir / "bin" / "python"
+          )
+          subprocess.run(
+              [str(py), "-m", "pip", "install", "--no-deps", str(wheel_path)],
+              check=True,
+          )
+
+      - name: Run installed wheel CLI from neutral directory
+        shell: python
+        run: |
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+
+          temp_root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          venv_dir = temp_root / "mak-wheel-venv"
+          cli = (
+              venv_dir / "Scripts" / "multiagent-kit.exe"
+              if os.name == "nt"
+              else venv_dir / "bin" / "multiagent-kit"
+          )
+          demo_dir = temp_root / "mak-ci-demo"
+          if demo_dir.exists():
+              shutil.rmtree(demo_dir)
+          os.chdir(temp_root)
+          subprocess.run([str(cli), "--help"], check=True)
+          subprocess.run(
+              [str(cli), "fixture", "create", str(demo_dir), "--variant", "fix"],
+              check=True,
+          )
+          subprocess.run(
+              [str(cli), "install", "--target", str(demo_dir), "--dry-run"],
+              check=True,
+          )
+
+      - name: Assert doctor --json fails when agy is absent
+        shell: python
+        run: |
+          import json
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+
+          temp_root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          venv_dir = temp_root / "mak-wheel-venv"
+          cli = (
+              venv_dir / "Scripts" / "multiagent-kit.exe"
+              if os.name == "nt"
+              else venv_dir / "bin" / "multiagent-kit"
+          )
+          demo_dir = temp_root / "mak-ci-demo"
+
+          env = {
+              k: v
+              for k, v in os.environ.items()
+              if not k.startswith(("MULTIAGENT_KIT_", "AGY_", "CODEX_", "CLAUDE_"))
+          }
+          clean_dirs = []
+          for entry in env.get("PATH", "").split(os.pathsep):
+              if not entry:
+                  continue
+              if shutil.which("agy", path=entry) is None:
+                  clean_dirs.append(entry)
+          env["PATH"] = os.pathsep.join(clean_dirs)
+          env["MULTIAGENT_KIT_CODEX"] = str(temp_root / "isolated-missing-codex")
+          env["MULTIAGENT_KIT_CLAUDE"] = str(temp_root / "isolated-missing-claude")
+          isolated_home = temp_root / "mak-ci-home"
+          isolated_home.mkdir(parents=True, exist_ok=True)
+          env["HOME"] = str(isolated_home)
+          env["USERPROFILE"] = str(isolated_home)
+
+          proc = subprocess.run(
+              [str(cli), "doctor", "--repo", str(demo_dir), "--json"],
+              capture_output=True,
+              text=True,
+              env=env,
+              cwd=str(temp_root),
+          )
+          assert proc.returncode != 0, (
+              f"Expected non-zero exit when agy is absent, got 0:\n{proc.stdout}"
+          )
+          payload = json.loads(proc.stdout)
+          assert payload.get("ok") is False, f"Expected ok=False, got: {payload}"
+          agy_checks = [
+              c
+              for c in payload.get("checks", [])
+              if c.get("id") == "agy_version" and c.get("status") == "FAIL"
+          ]
+          assert agy_checks, f"Expected FAIL check for agy_version, got: {payload}"

@@ -1,0 +1,74 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multiagent-kit"
+version = "2.0.0.dev0"
+description = "Antigravity team kit (under remediation; see docs/remediation/)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+keywords = [
+    "multi-agent",
+    "antigravity",
+    "codex",
+    "orchestration",
+    "llm",
+    "ai-agents",
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "build>=1.2.0",
+    "mypy>=1.10.0",
+    "pytest>=8.2.0",
+    "pytest-asyncio>=0.23.0",
+    "pytest-randomly>=3.15.0",
+    "ruff>=0.4.0",
+    "setuptools>=61.0",
+]
+
+[project.scripts]
+multiagent-kit = "multiagent_kit.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["multiagent_kit*", "kit*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.md", "*.toml", ".agents/*.toml"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["legacy", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_mode = "auto"
+testpaths = ["tests", "acceptance"]
+norecursedirs = ["legacy", ".venv", ".git"]
+python_files = ["test_*.py"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["multiagent_kit", "kit/hooks/guard.py"]
+exclude = ["^multiagent_kit[\\\\/]fixtures[\\\\/]demo_repo[\\\\/]"]
+explicit_package_bases = true
+

@@ -1,0 +1,106 @@
+# multiagent-factory: issue-to-pr
+#
+# intake -> triage -> spec (human gate) -> implement -> review -> pr -> handoff
+#
+# GitHub issues carrying `label` are picked up by `factory intake`. A human approves
+# the spec, the implement stage runs behind a test gate, a different AI family reviews
+# the diff, and the factory opens a DRAFT pull request. The factory never merges.
+
+schema_version = 1
+name = "issue-to-pr"
+label = "factory:issue-to-pr"            # issues need this label; PRs get it too. Create it first.
+
+[repository]
+path = "."                                # local checkout the factory works in
+github = "owner/name"                     # your GitHub repo, used by gh for issues and PRs (replace me)
+base_branch = "main"
+test_cmd = "python -m pytest -q"          # the gate: the factory runs this itself and trusts its exit code
+protected = ["tests/**", ".github/**", "**/conftest.py"]   # builtin engine: existing files the agent may not edit
+
+[defaults]
+harness = "claude"                        # claude | codex | agy
+timeout = 1800                            # seconds per worker invocation
+publish = false                           # true lets runs push and open PRs without --publish
+
+[implement]
+engine = "builtin"                        # builtin works today; "kit" needs multiagent-kit on PATH
+reviewer = "codex"                        # must be a different model family from the implementer
+max_attempts = 3
+
+[blueprint]
+start = "intake"
+max_stage_visits = 3
+max_transitions = 20
+
+[blueprint.stages.intake]
+worker = "foreman"
+prompt = """
+Decide whether this request is meant for this factory and how big it is.
+Read the issue. Use Read, Glob and Grep to look at the repository only as far as you need.
+"""
+routes = [
+  { to = "end",       when = "The request is not for this factory, or it is not actionable." },
+  { to = "triage",    when = "Cause or scope is unknown." },
+  { to = "spec",      when = "The work is large or ambiguous and needs a written spec first." },
+  { to = "implement", when = "Scope is clear and small." },
+]
+
+[blueprint.stages.triage]
+worker = "triage"
+prompt = """
+Research the affected code. Reason about the cause from the code you can read; you cannot run it,
+so say plainly that nothing was reproduced by running. Return findings, affected files, a
+complexity estimate and any decision a person must make.
+"""
+routes = [
+  { to = "spec",      when = "The work is large or ambiguous." },
+  { to = "implement", when = "Scope is clear and small." },
+  { to = "end",       when = "The issue is a duplicate, invalid, or needs a human before any work." },
+]
+
+[blueprint.stages.spec]
+worker = "spec"
+prompt = """
+Write the shortest specification that resolves the ambiguity: desired behaviour, non-goals and
+validation criteria. Put the spec text in the output named "spec". Do not implement.
+"""
+gate = { name = "spec-review", prompt = "Ask the requester to approve, change or cancel the spec." }
+routes = [
+  { to = "spec",      when = "The human asked for changes to the spec." },
+  { to = "implement", when = "The human approved the spec." },
+  { to = "end",       when = "The human cancelled the work." },
+]
+
+[blueprint.stages.implement]
+kind = "implement"
+worker = "implementer"
+prompt = """
+Implement the work item against the approved spec when there is one. Keep the change small,
+add or update tests for the changed behaviour, and fix review findings from earlier stages.
+"""
+routes = [{ to = "review", when = "The test gate passed." }]
+
+[blueprint.stages.review]
+worker = "reviewer"
+prompt = """
+Review the diff adversarially against the work item and the approved spec. Report each finding
+with file, line, severity, impact and a correction.
+"""
+routes = [
+  { to = "implement", when = "There are actionable findings that must be fixed first." },
+  { to = "pr",        when = "No actionable findings remain." },
+]
+
+[blueprint.stages.pr]
+kind = "pr"
+routes = [{ to = "handoff", when = "The draft PR exists or the branch is ready." }]
+
+[blueprint.stages.handoff]
+worker = "foreman"
+prompt = """
+Report to the requester: what changed, the checks that actually ran with their exit codes, the
+review verdict, and what is not verified. Do not call missing or failed checks verified.
+Delivery is not merge: a human reviews and merges.
+"""
+gate = { name = "handoff-decision", prompt = "Hand the draft PR to a human for review and merge.", final = true }
+routes = [{ to = "end", when = "The handoff report is written." }]

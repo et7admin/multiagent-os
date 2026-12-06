@@ -1,0 +1,184 @@
+# multiagent-factory
+
+A local-first software factory. GitHub issues go in. Draft pull requests come out, each one triaged, optionally specified, implemented behind a test gate, reviewed by a different AI model family, and handed to a human. **The factory never merges.**
+
+It runs on your own machine, with the agent CLIs you already use (`claude`, `codex`, `agy`) and the GitHub CLI (`gh`). There is no hosted service and no runtime dependency beyond the Python standard library.
+
+```
+issue ──> intake ──> triage ──> spec ──[human gate]──> implement ──> review ──> pr ──> handoff
+                                                     (test gate)   (other AI)  (draft)  (human merges)
+```
+
+Status: **v0.1, early.** It is a working skeleton with an honest test suite, not a polished product. See [What is not done yet](#what-is-not-done-yet).
+
+## Why
+
+The design rules are in [docs/DESIGN.md](docs/DESIGN.md#principles-non-negotiable). In short:
+
+1. **Failures look like failures.** A missing tool, a failed sign-in, a timeout, bad worker output or a failed test stops the run with a named status and a distinct exit code. Nothing falls back to simulated output.
+2. **Verify by running, not by trusting.** A worker saying "tests pass" is not evidence. Only the factory's own test run is.
+3. **Cross-family review.** The model family that wrote a change may not be its only reviewer. Config validation enforces this.
+4. **Humans own decisions.** Spec approval and merging belong to people. Gates pause the run and save its state.
+5. **Everything is recorded.** Every stage writes its prompt, raw output, parsed result and timing to a run folder.
+6. **Small and dependency-free.** Python 3.12+, standard library only at runtime.
+
+## Relation to Warp Factories
+
+The shape of this project (a foreman, stage workers, blueprint routes, human gates and scorers) follows [Warp Factories](https://github.com/warpdotdev/warp-factory-examples). Several worker, scorer and skill texts are adapted from `warpdotdev/warp-factory-examples` and `warpdotdev/common-skills`, which are MIT licensed. See [NOTICE](NOTICE) for the exact credits and licence text.
+
+The differences: this project runs locally against agent CLIs you already pay for, and needs no hosted platform. It is **not affiliated with, endorsed by or sponsored by Warp.**
+
+## Requirements
+
+- Python 3.12 or newer
+- `git`
+- `gh` (GitHub CLI), signed in, for issues, comments and pull requests
+- At least the agent CLIs your workers use: `claude`, `codex` and/or `agy`, each signed in
+
+The factory runs these CLIs **with your credentials and your permissions**. Read [SECURITY.md](SECURITY.md) before pointing it at a repository you care about.
+
+## Quick start
+
+From a checkout of this repository:
+
+```
+python -m pip install .
+```
+
+Create a factory inside (or next to) the repository you want it to work on:
+
+```
+cd path/to/your/repo
+factory init --example issue-to-pr        # or: single-repo
+```
+
+Edit `factory.toml`: set `repository.github` (`owner/name`), `repository.test_cmd` and `label`. Create the label on GitHub, commit the factory files, then check the setup:
+
+```
+factory doctor                            # config, tools, sign-in, gh repo and label
+factory run --request "Add a --version flag" --dry-run     # prints the blueprint and first prompt; writes nothing
+factory run --request "Add a --version flag"               # runs; stops at gates and before publishing
+```
+
+A run that reaches a human gate exits with code 10 and waits. Answer it with:
+
+```
+factory status                            # list runs
+factory status RUN_ID                     # one run, including the question it is waiting on
+factory resume RUN_ID --answer "Approved. Keep it opt-in."
+```
+
+Nothing leaves your machine until you pass `--publish`. With `--publish`, the factory pushes the branch `factory/<run-id>` and opens a **draft** PR carrying your label. A human reviews and merges it.
+
+Issue-driven use:
+
+```
+factory intake                            # open issues with the label and no factory run yet
+factory run --issue 42 --post --publish   # --post comments gate questions on the issue
+```
+
+`factory init` writes a complete working example: `factory.toml`, `workers/` (foreman, triage, spec, implementer, reviewer), `skills/`, and two scorers. Complete copies live in [examples/](examples).
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `factory init [--path DIR] [--example single-repo\|issue-to-pr]` | Write an example factory. Never overwrites. |
+| `factory doctor [--json] [--offline]` | Validate config and check tools, sign-in, repo state, gh repo and label. `--offline` skips every check that contacts an account. |
+| `factory intake [--limit N] [--json]` | List open issues with the label and no factory run. |
+| `factory run (--issue N \| --request TEXT) [--publish] [--post] [--json] [--dry-run]` | Run one work item. |
+| `factory resume RUN_ID --answer TEXT [--publish] [--post] [--json]` | Continue a run waiting at a gate, or retry a failed publish. |
+| `factory status [RUN_ID] [--json]` | List runs or show one. |
+| `factory score RUN_ID [--json]` | Run the sampled scorers against a run. |
+| `factory report [--json]` | Pass rate per scorer, statuses per stage, mean durations. |
+
+With `--json`, the last line printed to stdout by `run` and `resume` is `{"run_id", "status", "exit_code", "record_path"}`. `--dry-run` reports status `dry_run` with `null` ids.
+
+### Run records
+
+Each run lives in `.factory/runs/<run-id>/` next to `factory.toml`: `state.json`, `events.jsonl`, and one folder per stage with `prompt.md`, `stdout.txt`, `stderr.txt`, `result.json` and `meta.json`. The `.factory/` folder is git-ignored by `factory init`.
+
+## Engines: `kit` or `builtin`
+
+`[implement] engine` chooses what turns an approved work item into a tested branch.
+
+| | `builtin` | `kit` |
+|---|---|---|
+| Works today | **Yes** | **Yes**, with `multiagent-kit` installed from [`packages/kit`](../kit) |
+| What it is | A small gated loop inside this project | Calls `multiagent-kit run` |
+| Isolation | A git worktree on `factory/<run-id>` | The kit's own worktree on `team/<id>` |
+| Gate | Your `test_cmd`, run by the factory | The kit's gate and independent review |
+| Retries | Up to `max_attempts`, with the last 8 KB of failing output | The kit's own retry rules |
+
+`kit` needs the `multiagent-kit` executable on your PATH. It lives next to this package in [`packages/kit`](../kit) (install it with `pip install -e packages/kit`). It is the stronger gate: protected tests, skip-marker checks and a cross-family review that the agent can't edit. Its own [status table](../kit/docs/STATUS.md) says which parts are verified and which are still `Partial`. The adapter parses the kit's documented `--json` last line (`status`, `exit_code`, `record_path`, `run_id`); `passed` and `passed_unreviewed` count as success, and every other kit status becomes `implement_failed` with the kit status recorded.
+
+**The builtin engine is not a security sandbox.** It isolates changes in a worktree and rejects an attempt if the diff is empty, edits a protected file that already existed, adds a skip or suppression marker (`pytest.mark.skip`, `xfail`, `unittest.skip`, `# noqa`, `# type: ignore`), or leaves `test_cmd` failing. It does not stop an agent from doing anything else your user account can do.
+
+## Statuses and exit codes
+
+| Status | Exit | When |
+|---|---|---|
+| `handed_off` | 0 | Draft PR exists (or the branch is ready) and the handoff gate is open. |
+| `ended` | 0 | Routed to `end` (not for this factory, or cancelled). |
+| `waiting_on_human` | 10 | Paused at a gate, or at the publish step without `--publish`. |
+| `config_invalid` | 20 | Bad `factory.toml`, worker, skill or scorer. |
+| `preflight_failed` | 30 | Missing tool, not signed in, dirty repo, missing label, gh not authenticated, unknown run. |
+| `worker_failed` | 40 | Harness non-zero exit, timeout or crash. |
+| `worker_output_invalid` | 41 | Output is not valid JSON, or names a route the stage does not allow. |
+| `implement_failed` | 50 | The engine did not pass the gate. |
+| `publish_failed` | 60 | Push or PR creation failed. |
+| `loop_limit` | 70 | A stage ran too many times, or the run made too many transitions. |
+| `internal_error` | 99 | Unexpected exception; the traceback is in the run folder. |
+
+Command-line usage errors exit with 2 (the `argparse` default).
+
+## Safety model
+
+- **Humans merge.** The code never calls `gh pr merge` and has no merge path. A test scans the source for it.
+- **Remote writes are opt-in.** Nothing is pushed or opened without `--publish` (or `defaults.publish = true`). Gate comments are posted only with `--post`.
+- **No force pushes, no base-branch writes.** The only push is `git push -u origin refs/heads/<branch>:refs/heads/<branch>` for the factory's own branch, and the factory refuses to publish the base branch.
+- **No shell.** Every subprocess uses an argument list. On timeout the whole process tree is killed (`taskkill /T /F` on Windows, process groups on POSIX).
+- **Read-only stages.** Non-implement stages run `claude` with `--tools "Read,Glob,Grep"` and `codex` with `--sandbox read-only`. `agy` has no verified read-only switch, so its read-only behaviour rests on the prompt.
+- **Untrusted text is fenced.** Issue text, comments and diffs go into prompts inside tagged blocks marked as data. This reduces prompt-injection risk; it does not remove it.
+- **Everything is recorded** so a human can audit what each worker saw and said.
+
+Details and limits are in [SECURITY.md](SECURITY.md).
+
+## Configuration at a glance
+
+`factory.toml` (schema v1) holds the name, `label`, `[repository]`, `[defaults]`, `[implement]` and the `[blueprint]` of stages, routes and gates. Validation is strict: unknown keys, routes to missing stages, unreachable stages, missing worker or skill files, a `builtin` engine without `test_cmd`, and same-family implementer and reviewer are all `config_invalid`. Read the commented examples in [examples/](examples) and the schema notes in [docs/DESIGN.md](docs/DESIGN.md).
+
+Workers are Markdown files with frontmatter (`description`, `role`, `harness`, `model`, `skills`). Skills follow the Agent Skills format and are appended to the prompt of any worker that lists them. The six adapted skills are in [skills/](skills).
+
+Scoring is measurement only in v0.1: `factory score` runs sampled judge prompts and `factory report` shows which scorers fail most. You edit workers and skills by hand.
+
+## What is not done yet
+
+From the v0.1 design, deliberately left out:
+
+- Slack and Linear intake
+- Webhooks and an always-on daemon (use a scheduled task or a GitHub Action; see [examples/github-action](examples/github-action))
+- Cloud runners and multi-repo work items
+- Automatic prompt self-improvement from scores
+- A web dashboard
+
+Also worth knowing:
+
+- The `kit` engine needs a tool that is not public yet.
+- The `claude`, `codex` and `agy` adapters were written against each CLI's `--help` output and the design notes. v0.1 was not run against the real paid services, so expect rough edges on first contact. See the notes in [docs/DESIGN.md](docs/DESIGN.md#deviations) and please report what you find.
+- The `builtin` engine commits whatever the agent leaves in the worktree, so keep generated files (caches, build output) in the repository's `.gitignore`.
+- A finished handoff cannot be resumed; request changes by starting a new run.
+
+## Development
+
+```
+python -m venv .venv
+.venv/bin/python -m pip install -e ".[dev]"     # Windows: .venv\Scripts\python
+ruff check . && ruff format --check . && mypy multiagent_factory && pytest
+```
+
+The tests are hermetic and fast: fake harnesses, a fake `gh` layer, and temporary git repositories. They never call a real agent or the network. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

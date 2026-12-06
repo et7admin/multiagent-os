@@ -1,0 +1,292 @@
+"""Run records: run ids, ``state.json``, ``events.jsonl`` and stage artifacts, all written atomically."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import tempfile
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from multiagent_factory.statuses import Status
+
+Clock = Callable[[], datetime]
+RunIdFactory = Callable[[], str]
+STATE_SCHEMA = "multiagent-factory/run-state@1"
+
+
+def utc_now() -> datetime:
+    """Timezone-aware current time (injectable in tests)."""
+    return datetime.now(UTC)
+
+
+def iso(moment: datetime) -> str:
+    """ISO-8601 UTC timestamp with a trailing ``Z``."""
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def new_run_id(clock: Clock = utc_now) -> str:
+    """``YYYYMMDD-HHMMSS-<4 hex>``, like the kit's run ids."""
+    return f"{clock().astimezone(UTC):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+
+
+def atomic_write(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` so readers never see a half-written file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        Path(tmp).replace(path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+@dataclass
+class WorkItem:
+    """What the run is about: a GitHub issue or a free-text request."""
+
+    kind: str  # "issue" | "request"
+    title: str
+    body: str
+    number: int | None = None
+    url: str = ""
+    comments: list[str] = field(default_factory=list)
+
+    def render(self) -> str:
+        """Plain-text rendering for prompts."""
+        if self.kind == "issue":
+            head = f"GitHub issue #{self.number}: {self.title}"
+            parts = [head, "", self.body.strip() or "(no description)"]
+            for i, comment in enumerate(self.comments, 1):
+                parts += ["", f"--- comment {i} ---", comment.strip()]
+            return "\n".join(parts)
+        return f"Request: {self.title}\n\n{self.body.strip()}".strip()
+
+
+@dataclass
+class StageEntry:
+    """What one finished stage visit produced."""
+
+    seq: int
+    stage: str
+    visit: int
+    route: str
+    summary: str
+    outputs: dict[str, str] = field(default_factory=dict)
+    questions: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Answer:
+    """A human answer given at a gate."""
+
+    stage: str
+    gate: str
+    text: str
+    at: str
+
+
+@dataclass
+class Pause:
+    """Why and where a run is waiting for a human. ``kind`` is ``gate`` or ``publish``."""
+
+    kind: str
+    stage: str
+    gate: str
+    prompt: str
+    summary: str
+    questions: list[str] = field(default_factory=list)
+
+
+@dataclass
+class CheckRecord:
+    """A check the factory itself ran (not something a worker claimed)."""
+
+    name: str
+    command: str
+    exit_code: int
+    duration: float
+    log: str = ""
+
+
+@dataclass
+class RunState:
+    """Everything needed to show, resume or score a run. Serialised to ``state.json``."""
+
+    run_id: str
+    factory: str
+    status: str
+    work_item: WorkItem
+    created_at: str
+    updated_at: str
+    publish: bool = False
+    post: bool = False
+    exit_code: int | None = None
+    finished_at: str | None = None
+    current_stage: str = ""
+    transitions: int = 0
+    seq: int = 0
+    visits: dict[str, int] = field(default_factory=dict)
+    stage_log: list[StageEntry] = field(default_factory=list)
+    answers: list[Answer] = field(default_factory=list)
+    pause: Pause | None = None
+    branch: str = ""
+    base_branch: str = ""
+    base_commit: str = ""
+    head_commit: str = ""
+    worktree: str = ""
+    engine_record: str = ""
+    checks: list[CheckRecord] = field(default_factory=list)
+    review_notes: list[str] = field(default_factory=list)
+    not_verified: list[str] = field(default_factory=list)
+    pr_url: str = ""
+    message: str = ""
+    error: str = ""
+
+    def to_json(self) -> str:
+        """Serialise with a schema marker."""
+        payload = {"schema": STATE_SCHEMA, **asdict(self)}
+        return json.dumps(payload, indent=2, sort_keys=False) + "\n"
+
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> RunState:
+        """Rebuild a state from ``state.json`` content; raises ValueError when malformed."""
+        try:
+            item = data["work_item"]
+            if not isinstance(item, dict):
+                raise TypeError("work_item must be an object")
+            pause_raw = data.get("pause")
+            fields = {k: v for k, v in data.items() if k not in {"schema", "work_item", "pause"}}
+            stage_log = [StageEntry(**e) for e in _dicts(fields.pop("stage_log", []))]  # type: ignore[arg-type]
+            answers = [Answer(**a) for a in _dicts(fields.pop("answers", []))]  # type: ignore[arg-type]
+            checks = [CheckRecord(**c) for c in _dicts(fields.pop("checks", []))]  # type: ignore[arg-type]
+            return cls(
+                work_item=WorkItem(**item),
+                pause=Pause(**pause_raw) if isinstance(pause_raw, dict) else None,
+                stage_log=stage_log,
+                answers=answers,
+                checks=checks,
+                **fields,  # type: ignore[arg-type]
+            )
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"malformed run state: {exc}") from exc
+
+
+def _dicts(value: object) -> list[dict[str, object]]:
+    if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+        raise TypeError("expected a list of objects")
+    return value
+
+
+class RunStore:
+    """Reads and writes ``<runs_dir>/<run-id>/``."""
+
+    def __init__(self, runs_dir: Path, clock: Clock = utc_now) -> None:
+        self.runs_dir = runs_dir
+        self.clock = clock
+
+    def run_dir(self, run_id: str) -> Path:
+        """Folder of one run. Rejects ids that could escape the runs folder."""
+        if not run_id or run_id in {".", ".."} or "/" in run_id or "\\" in run_id:
+            raise ValueError(f"invalid run id {run_id!r}")
+        return self.runs_dir / run_id
+
+    def exists(self, run_id: str) -> bool:
+        """True when a run with this id has a ``state.json``."""
+        return (self.run_dir(run_id) / "state.json").is_file()
+
+    def create(self, state: RunState) -> Path:
+        """Create the run folder, failing if the id is already used."""
+        folder = self.run_dir(state.run_id)
+        folder.mkdir(parents=True, exist_ok=False)
+        self.save(state)
+        return folder
+
+    def save(self, state: RunState) -> None:
+        """Persist ``state`` atomically, bumping ``updated_at``."""
+        state.updated_at = iso(self.clock())
+        atomic_write(self.run_dir(state.run_id) / "state.json", state.to_json())
+
+    def load(self, run_id: str) -> RunState:
+        """Load a run; raises FileNotFoundError when it does not exist."""
+        path = self.run_dir(run_id) / "state.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise FileNotFoundError(f"no run {run_id!r} under {self.runs_dir}") from None
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"{path} must contain a JSON object")
+        return RunState.from_dict(data)
+
+    def list_ids(self) -> list[str]:
+        """Run ids that have a state file, oldest first."""
+        if not self.runs_dir.is_dir():
+            return []
+        return sorted(d.name for d in self.runs_dir.iterdir() if (d / "state.json").is_file())
+
+    def append_event(self, run_id: str, event: str, **fields: object) -> None:
+        """Append one JSON line to ``events.jsonl``."""
+        line = json.dumps({"ts": iso(self.clock()), "event": event, **fields}, sort_keys=False)
+        path = self.run_dir(run_id) / "events.jsonl"
+        with path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(line + "\n")
+
+    def read_events(self, run_id: str) -> list[dict[str, object]]:
+        """All events of a run; malformed lines are skipped."""
+        path = self.run_dir(run_id) / "events.jsonl"
+        if not path.is_file():
+            return []
+        events: list[dict[str, object]] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                events.append(parsed)
+        return events
+
+    def stage_dir(self, run_id: str, seq: int, stage: str, suffix: str = "") -> Path:
+        """Artifact folder for one stage invocation."""
+        folder = self.run_dir(run_id) / "stages" / f"{seq:02d}-{stage}{suffix}"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def write_text(self, run_id: str, relative: str, text: str) -> Path:
+        """Write a text artifact inside the run folder and return its path."""
+        path = self.run_dir(run_id) / relative
+        atomic_write(path, text)
+        return path
+
+    def append_score(self, run_id: str, entry: dict[str, object]) -> None:
+        """Append one scorer verdict to ``scores.jsonl``."""
+        path = self.run_dir(run_id) / "scores.jsonl"
+        with path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(entry) + "\n")
+
+    def read_scores(self, run_id: str) -> list[dict[str, object]]:
+        """All scorer verdicts of a run."""
+        path = self.run_dir(run_id) / "scores.jsonl"
+        if not path.is_file():
+            return []
+        rows: list[dict[str, object]] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                rows.append(parsed)
+        return rows
+
+
+def is_open_status(status: str) -> bool:
+    """True for runs that are still in flight or waiting for a human."""
+    return status in {Status.RUNNING.value, Status.WAITING_ON_HUMAN.value}
