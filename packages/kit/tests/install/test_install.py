@@ -33,6 +33,9 @@ def run_cli(
 ) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("MULTIAGENT_KIT_")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # The output is decoded as UTF-8 below, so the child must write UTF-8 too.
+    # On Windows a piped stdout otherwise uses the ANSI code page (cp1252).
+    env["PYTHONIOENCODING"] = "utf-8"
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
