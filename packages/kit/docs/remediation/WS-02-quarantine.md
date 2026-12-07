@@ -83,7 +83,7 @@ Every file left active is something an AI agent will read and build on. The orig
 
 5. **Edit `pyproject.toml`:**
    - Set `version = "2.0.0.dev0"`.
-   - Set the description to "Antigravity team kit (under remediation; see docs/remediation/)".
+   - Set the description to "Multi-agent team kit (under remediation; see docs/remediation/)".
    - Change the classifier to `Development Status :: 2 - Pre-Alpha`.
    - Remove the whole `[project.scripts]` table. The new CLI arrives in WS-06.
    - Remove runtime dependencies that active code doesn't import (`fastapi`, `uvicorn`, `python-dotenv`, and `pydantic` if unused). Show the `git grep` evidence for each one you remove.

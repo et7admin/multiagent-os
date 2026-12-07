@@ -38,7 +38,7 @@ from multiagent_kit.worktree import clean_worktree_and_branch, generate_run_id
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="multiagent-kit",
-        description="Antigravity team orchestration and verification harness",
+        description="Multi-agent team orchestration and verification harness",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 

@@ -1,6 +1,6 @@
 # MultiAgent Kit
 
-An Antigravity team kit designed to orchestrate multi-agent workflows using native agent capabilities, official tool interfaces (`agy`, `codex`), and verification gates.
+A multi-agent team kit designed to orchestrate multi-agent workflows using native agent capabilities, official tool interfaces (`agy`, `codex`), and verification gates.
 
 The repository is currently undergoing active remediation following the 2026-09-24 audit.
 

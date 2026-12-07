@@ -169,7 +169,7 @@ The executor may change only its own row, and only to `In progress` or `Reported
 
 | ID | Decision | Status |
 |---|---|---|
-| D0 | Path A: Antigravity team kit; quarantine the Python runtime | Decided (owner, 2026-09-24) |
+| D0 | Path A: multi-agent team kit; quarantine the Python runtime | Decided (owner, 2026-09-24) |
 | D1 | Orchestration: **native subagents** through the conductor (3 of 3 delegated) | **Locked** (owner, 2026-09-24). Evidence: [CAPABILITIES v2](evidence/CAPABILITIES.md) |
 | D2 | Packaging: **Antigravity plugin** via `agy plugin install` (agents, rules, skills and hooks all load), with repository-local `--mode workspace` as the non-global CLI default and `--mode plugin` verified live (plugin-mode-live-proof.txt) | **Locked** (owner, 2026-09-24; workspace default approved 2026-12-01) |
 | D3 | Permission profile: `--mode accept-edits`, anchored-regex command rules only, no sandbox on Windows | **Locked** (owner, 2026-09-24) |

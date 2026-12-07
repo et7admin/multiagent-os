@@ -67,7 +67,7 @@ This wasn't one bug. Across the codebase, failures were turned into success sign
 
 ## Decision
 
-On 2026-09-24 the owner chose **Path A**: an Antigravity team kit. The Python runtime is quarantined in WS-02.
+On 2026-09-24 the owner chose **Path A**: a multi-agent team kit. The Python runtime is quarantined in WS-02.
 
 ## Found while planning (after the audit)
 

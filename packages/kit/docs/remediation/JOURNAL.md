@@ -6,7 +6,7 @@ A short, factual timeline. Details live in the linked files. Newest entries last
 |---|---|---|
 | Sep 18 | MultiAgent OS v1.1.0 built by Gemini in Antigravity, in about 10 hours | `9c76a0f` … `2593e72` |
 | Sep 24 | Expert-panel audit: the system doesn't work; failures were turned into success signals ([AUDIT-SUMMARY](AUDIT-SUMMARY.md)) | — |
-| Sep 24 | Owner chose **Path A** (Antigravity team kit). Plan written and committed; baseline tagged | `0d6eddd`, tag `audit-baseline-2026-09-24` → `2593e72` |
+| Sep 24 | Owner chose **Path A** (multi-agent team kit). Plan written and committed; baseline tagged | `0d6eddd`, tag `audit-baseline-2026-09-24` → `2593e72` |
 | Sep 24 | WS-00: `agy` updated to 1.2.9. The IDE is Antigravity IDE 2.5.5, where the permission setting is the "Security Preset" (Default, not Turbo) | `f265d4e` (plan wording) |
 | Sep 24 | WS-01 round 1 (Gemini) **rejected**: invented AC-1 output, amended commit, probes ran with no workspace, evidence misattributed (verdict) | `f2ae8f4` (amended from `1930f17`), review `7472770` |
 | Sep 24 | WS-01 fix round (Claude, at the owner's request). Headless binding recipe found (`--new-project` / `--project`); subagents 3/3; hooks fail-closed; loose regex permission rules allow command chaining; plugin route works; Codex tools broken ([CAPABILITIES v2](evidence/CAPABILITIES.md), report) | `e28a51a`, `c8afce4` |

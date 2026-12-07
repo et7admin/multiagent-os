@@ -65,7 +65,7 @@
    - The executor may fill **Claimed by**. Only the verifier fills **Verified by**. Add a line saying so above the table.
 
 2. **`README.md`: the full rewrite.**
-   - **What this is:** an Antigravity team kit, under remediation.
+   - **What this is:** a multi-agent team kit, under remediation.
    - **Current state:** embed or link the table from `STATUS.md`. Say plainly that nothing in the kit is usable yet.
    - **Links:** the audit summary and the plan.
    - **Prerequisites:** `agy` and `codex`.

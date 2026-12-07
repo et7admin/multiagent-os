@@ -21,7 +21,7 @@ Following an independent panel audit on 2026-09-24 ([docs/remediation/AUDIT-SUMM
 
 #### Changed
 - Quarantined the legacy Python runtime to `legacy/python_os/` (read-only, unmaintained).
-- Redefined project scope as an Antigravity team kit targeting official CLI tooling (`agy`, `codex`).
+- Redefined project scope as a multi-agent team kit targeting official CLI tooling (`agy`, `codex`).
 - Established working agreements and remediation rules governing agent sessions.
 - Rewrote documentation to reflect the current state of each component.
 - Rewrote the documentation checker and moved `skill_manager.py` and `verify_docs.py` into `multiagent_kit/skills.py` and `multiagent_kit/docs_check.py` (`multiagent-kit skills validate`, `multiagent-kit docs check`) to enforce link validity, ban unevidenced claims, and prohibit hardcoded test counts.
