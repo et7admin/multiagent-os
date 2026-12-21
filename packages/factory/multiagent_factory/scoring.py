@@ -265,7 +265,7 @@ def format_report(report: dict[str, object]) -> str:
     agents = report["agents"]
     assert isinstance(agents, dict)
     if agents:
-        lines.append("agents (tokens leave out cached input and scorers):")
+        lines.append("agents (tokens as each CLI reported them, without scorers):")
     for name, seen in sorted(agents.items()):
         gap = f" ({seen['not_reported']} calls reported none)" if seen["not_reported"] else ""
         lines.append(f"  {name}: {seen['calls']} calls, {seen['tokens']:,} tokens{gap}")

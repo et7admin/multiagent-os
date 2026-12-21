@@ -278,6 +278,7 @@ def build_routing_prompt(
     item: WorkItem,
     prior: Sequence[StageEntry],
     answers: Sequence[Answer],
+    extra: str = "",
 ) -> str:
     """Prompt for the foreman, who picks the route after a human answered a gate."""
     gate = stage.gate
@@ -292,10 +293,11 @@ def build_routing_prompt(
         "# Work item\n" + untrusted("work-item", item.render()),
         f"# Prior stage outputs\n{render_prior(prior)}",
         f"# Human answers\n{render_answers(answers)}",
+        extra,
         f"# Allowed routes\n{render_routes(stage.routes)}",
         f"# Output contract\n{CONTRACT_TEXT}",
     ]
-    return "\n\n".join(parts) + "\n"
+    return "\n\n".join(p for p in parts if p) + "\n"
 
 
 def build_scorer_prompt(

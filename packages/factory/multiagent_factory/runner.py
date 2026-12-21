@@ -17,7 +17,7 @@ from pathlib import Path
 
 from multiagent_factory import contract
 from multiagent_factory.blueprint import END, RouteError, Stage
-from multiagent_factory.config import FactoryConfig, Skill, Worker
+from multiagent_factory.config import FactoryConfig, Skill, Worker, family
 from multiagent_factory.doctor import (
     BASE_PUSHED,
     FAIL,
@@ -273,12 +273,20 @@ class Runner:
             options,
             existing_issue=state.work_item.kind == "issue",
         )
-        builders = {c.harness for c in state.invocations if c.role == "implement"}
+        stage = self.config.blueprint.stages.get(state.current_stage)
+        if state.branch and not state.builders and (stage is None or stage.kind != "pr"):
+            raise FactoryError(
+                Status.PREFLIGHT_FAILED,
+                "cross-family: this run was recorded by an earlier version, which did not note "
+                "who wrote the code, so its review cannot be trusted to be independent; "
+                "start a new run",
+            )
+        builders = {family(name) for name in state.builders}
         for worker in self.config.used_workers():
-            if worker.role == "review" and worker.harness in builders:
+            if worker.role == "review" and family(worker.harness) in builders:
                 raise FactoryError(
                     Status.PREFLIGHT_FAILED,
-                    f"cross-family: '{worker.harness}' wrote code in this run, so the reviewer "
+                    f"cross-family: the family of '{worker.harness}' wrote code in this run, so the reviewer "
                     f"'{worker.name}' cannot use it; put the reviewer back or start a new run",
                 )
 
@@ -376,7 +384,9 @@ class Runner:
         except FactoryError as exc:
             return self._refused(run_id, exc.status, exc.message)
         state.answers.append(
-            Answer(stage=pause.stage, gate=pause.gate, text=answer, at=iso(self.clock()))
+            Answer(
+                stage=pause.stage, gate=pause.gate, text=answer, at=iso(self.clock()), seq=pause.seq
+            )
         )
         self._reopen(state, options)
         self.store.append_event(run_id, "resumed", stage=pause.stage, kind=pause.kind)
@@ -423,7 +433,9 @@ class Runner:
         self.store.save(state)
         self.store.append_event(state.run_id, "run_finished", status=status.value, message=message)
         self.log(f"run {state.run_id}: {status.value} - {message}")
-        waiting = state.pause if status is Status.WAITING_ON_HUMAN else None
+        # A gate comment that could not be posted still leaves its questions to answer.
+        asking = status in (Status.WAITING_ON_HUMAN, Status.PUBLISH_FAILED)
+        waiting = state.pause if asking else None
         return RunOutcome(
             state.run_id,
             status,
@@ -470,6 +482,7 @@ class Runner:
             state.retry_note = ""
             duration = round(time.monotonic() - started, 3)
             if step.pause is not None:
+                step.pause.seq = state.seq
                 state.pause = step.pause
                 self.store.save(state)
                 self.store.append_event(
@@ -744,6 +757,7 @@ class Runner:
             item=state.work_item,
             prior=state.stage_log,
             answers=state.answers,
+            extra=contract.render_retry(state.retry_note, same_tree=False),
         )
         parsed = self._invoke(state, stage, foreman, prompt, suffix="-route")
         try:
@@ -807,8 +821,11 @@ class Runner:
             answers=list(state.answers),
             goal=self._compose_goal(state),
             previous=previous,
-            notice=self._retry_notice(state) if previous is not None else "",
+            notice=self._retry_notice(state, same_tree=previous is not None),
         )
+        if worker.harness not in state.builders:
+            state.builders.append(worker.harness)
+            self.store.save(state)
         try:
             outcome = self.engine.implement(request)
         except EngineStopped as exc:
@@ -847,6 +864,10 @@ class Runner:
 
     def _absorb(self, state: RunState, outcome: EngineOutcome) -> None:
         """Keep the branch, checks and notes of an implement visit, finished or not."""
+        if outcome.branch and state.branch and outcome.branch != state.branch:
+            # A fresh branch: nothing recorded about the discarded one describes this code.
+            state.base_commit = state.head_commit = state.worktree = ""
+            state.checks, state.review_notes, state.not_verified = [], [], []
         state.checks.extend(outcome.checks)
         state.review_notes.extend(outcome.review_notes)
         state.not_verified.extend(outcome.not_verified)
@@ -859,9 +880,9 @@ class Runner:
         state.engine_record = outcome.record or state.engine_record
         self.store.save(state)
 
-    def _retry_notice(self, state: RunState) -> str:
+    def _retry_notice(self, state: RunState, *, same_tree: bool) -> str:
         """What a retried implementer needs to know: why the last try ended, and its checks."""
-        note = contract.render_retry(state.retry_note, same_tree=True)
+        note = contract.render_retry(state.retry_note, same_tree=same_tree)
         if not note:
             return ""
         checks = contract.render_checks(state.checks, self._last_check_output(state))
@@ -1028,7 +1049,7 @@ def _answered(state: RunState, pause: Pause) -> bool:
     return (
         pause.kind == "gate"
         and last is not None
-        and (last.stage, last.gate) == (pause.stage, pause.gate)
+        and (last.stage, last.gate, last.seq) == (pause.stage, pause.gate, pause.seq)
     )
 
 
@@ -1109,7 +1130,7 @@ def build_pr_body(state: RunState, config: FactoryConfig) -> str:
             f"| {c.stage} | {c.harness} | {describe_model(c)} | {describe_tokens(c.total_tokens)} |"
             for c in state.invocations
         ]
-        lines += ["", "Tokens leave out cached input."]
+        lines += ["", "Token counts are what each CLI reported."]
     lines += ["", "## Review verdict", ""]
     if state.review_notes:
         lines += [f"- {note}" for note in state.review_notes]
@@ -1122,11 +1143,9 @@ def build_pr_body(state: RunState, config: FactoryConfig) -> str:
         for c in state.invocations
         if wrong_model(c)
     ]
-    failing = [c for c in state.checks if c.exit_code != 0 and "baseline" not in c.name]
-    if failing:
-        unverified.append(
-            "Checks with a non-zero exit code: " + ", ".join(c.name for c in failing) + "."
-        )
+    gates = [c for c in state.checks if "baseline" not in c.name]
+    if gates and gates[-1].exit_code != 0:  # an earlier attempt that failed was superseded
+        unverified.append(f"The last check had a non-zero exit code: {gates[-1].name}.")
     if not state.review_notes:
         unverified.append("No independent review ran.")
     unverified += [

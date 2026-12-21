@@ -103,3 +103,9 @@ def test_describe_model_never_presents_the_request_as_confirmed() -> None:
     assert "not confirmed" in describe_model(call)
     call.model_reported = "gemini-1"
     assert describe_model(call) == "gemini-1 (asked for gemini-4-neon-high)"
+
+
+@pytest.mark.parametrize("tail", ["tokens used\n,\n", "tokens used\n7\nthen it crashed\n"])
+def test_codex_text_that_only_looks_like_the_footer_is_ignored(tail: str) -> None:
+    head = CODEX_STDERR.split("user\n")[0]
+    assert CodexHarness().usage(done(stderr=head + tail)).total_tokens is None

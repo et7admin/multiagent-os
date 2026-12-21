@@ -81,7 +81,7 @@ class Question:
     def parse(cls, raw: object) -> Question:
         """Read a question object, or the plain string that earlier versions recorded."""
         if isinstance(raw, str):
-            return cls(raw)
+            raw = {"question": raw}
         if not isinstance(raw, dict):
             raise TypeError("a question must be a string or an object")
         text = raw.get("question")
@@ -137,6 +137,7 @@ class Answer:
     gate: str
     text: str
     at: str
+    seq: int = 0  # the ``seq`` of the pause it answers
 
 
 @dataclass
@@ -149,6 +150,7 @@ class Pause:
     prompt: str
     summary: str
     questions: list[Question] = field(default_factory=list)
+    seq: int = 0  # the stage run that paused, so an older answer cannot pass a newer gate
 
 
 @dataclass
@@ -191,6 +193,7 @@ class RunState:
     engine_record: str = ""
     checks: list[CheckRecord] = field(default_factory=list)
     invocations: list[Invocation] = field(default_factory=list)
+    builders: list[str] = field(default_factory=list)  # harnesses that were asked to write code
     review_notes: list[str] = field(default_factory=list)
     not_verified: list[str] = field(default_factory=list)
     pr_url: str = ""
@@ -234,7 +237,7 @@ def _asked(entry: dict[str, object]) -> dict[str, object]:
     raw = entry.get("questions") or []
     if not isinstance(raw, list):
         raise TypeError("'questions' must be a list")
-    return {**entry, "questions": [Question.parse(q) for q in raw]}
+    return {**entry, "questions": [Question.parse(q) for q in raw if q != ""]}
 
 
 def _dicts(value: object) -> list[dict[str, object]]:

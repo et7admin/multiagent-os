@@ -15,7 +15,7 @@ from multiagent_factory.proc import ProcResult
 from multiagent_factory.records import Invocation
 
 _CODEX_RULE = "--------"
-_CODEX_TOKENS = re.compile(r"^tokens used\s*\n\s*([\d,]+)\s*$", re.MULTILINE)
+_CODEX_TOKENS = re.compile(r"(?:^|\n)tokens used[ \t]*\n[ \t]*(\d[\d,]*)\s*\Z")
 _VERSION_SUFFIX = re.compile(r"-(\d{3,}|v\d+|latest)")
 _CLAUDE_FAMILIES = frozenset({"fable", "opus", "sonnet", "haiku"})
 
@@ -83,12 +83,13 @@ def codex_usage(result: ProcResult) -> Usage:
     """``codex exec`` prints its settings in a header and one total at the end, on stderr."""
     text = result.stderr.replace("\r\n", "\n")
     parts = text.split(f"{_CODEX_RULE}\n", 2)
-    header = parts[1] if len(parts) == 3 else ""  # only the header: the rest is agent output
+    # Only the header and the last lines are codex's own words: the rest is agent output.
+    _, header, body = parts if len(parts) == 3 else ("", "", "")
     model = next(
         (ln.split(":", 1)[1].strip() for ln in header.splitlines() if ln.startswith("model:")), ""
     )
-    totals = _CODEX_TOKENS.findall(text)
-    total = int(totals[-1].replace(",", "")) if totals else None
+    footer = _CODEX_TOKENS.search(body)
+    total = int(footer.group(1).replace(",", "")) if footer else None
     return Usage(model=model or None, total_tokens=total)
 
 

@@ -9,12 +9,11 @@ import pytest
 
 from multiagent_factory.engine import EngineOutcome, EngineStopped
 from multiagent_factory.proc import ProcResult
-from multiagent_factory.records import Invocation
 from multiagent_factory.runner import RunOptions, WorkRequest
 from multiagent_factory.statuses import Status
 from tests.fakes import Call, FakeEngine, FakeGitHub, ScriptItem, passing_outcome, stage_json
 from tests.rig import NO_PR_STAGES, Rig, make_rig
-from tests.test_runner import branch_outcome, rig_with_branch
+from tests.test_runner import rig_with_branch
 
 REQ = WorkRequest(request="add feature.txt")
 OPTS = RunOptions()
@@ -125,16 +124,11 @@ def test_a_stage_removed_from_the_blueprint_is_refused(factory_dir: Path, repo: 
 def test_the_family_that_wrote_the_code_cannot_become_its_reviewer(
     factory_dir: Path, repo: Path
 ) -> None:
-    built = branch_outcome(repo)
-    built.invocations = [Invocation(2, "implement", "implementer", "implement", "codex")]
-    rig = make_rig(
-        factory_dir,
-        repo,
-        claude=[stage_json("implement")],
-        codex=[CRASH],
-        engine=FakeEngine([built]),
-    )
+    rig = rig_with_branch(factory_dir, repo, claude=[stage_json("implement")], codex=[CRASH])
     rig.runner.start(REQ, OPTS)
+    state = rig.store.load("run-1")
+    state.builders = ["codex"]  # as if the reviewer's harness was swapped after the build
+    rig.store.save(state)
     before = rig.store.load("run-1").to_json()
     refused = rig.runner.retry("run-1", OPTS)
     assert refused.status is Status.PREFLIGHT_FAILED and "cross-family" in refused.message
@@ -255,3 +249,88 @@ def test_calls_are_recorded_and_a_different_model_is_flagged(
 
 def test_the_no_pr_blueprint_is_what_these_tests_use() -> None:
     assert "implement" in NO_PR_STAGES and EngineOutcome(False, "").invocations == []
+
+
+def test_an_older_answer_cannot_pass_a_newer_visit_to_the_same_gate(
+    factory_dir: Path, repo: Path
+) -> None:
+    rig = make_rig(
+        factory_dir,
+        repo,
+        claude=[stage_json("spec"), stage_json(""), stage_json("spec"), stage_json("")],
+    )
+    rig.runner.start(REQ, OPTS)
+    assert rig.runner.resume("run-1", "Add B", OPTS).status is Status.WAITING_ON_HUMAN
+    state = rig.store.load("run-1")
+    state.status = "worker_failed"
+    rig.store.save(state)
+    assert "no recorded answer" in rig.runner.retry("run-1", OPTS).message
+
+
+def test_a_run_that_did_not_record_its_builder_is_refused(factory_dir: Path, repo: Path) -> None:
+    rig = rig_with_branch(factory_dir, repo, claude=[stage_json("implement")], codex=[CRASH])
+    rig.runner.start(REQ, OPTS)
+    state = rig.store.load("run-1")
+    assert state.builders == ["claude"]
+    state.builders = []
+    rig.store.save(state)
+    assert "earlier version" in rig.runner.retry("run-1", OPTS).message
+
+
+def test_a_new_branch_drops_what_was_recorded_about_the_old_one(
+    factory_dir: Path, repo: Path
+) -> None:
+    rig = make_rig(factory_dir, repo, claude=[stage_json("end")])
+    rig.runner.start(REQ, OPTS)
+    state = rig.store.load("run-1")
+    first = passing_outcome(branch="team/one")
+    first.worktree, first.head_commit, first.review_notes = "/one", "aaa", ["not approved"]
+    rig.runner._absorb(state, first)
+    rig.runner._absorb(state, EngineOutcome(True, "", branch="team/two"))
+    assert (state.branch, state.worktree, state.head_commit) == ("team/two", "", "")
+    assert state.checks == [] and state.review_notes == []
+
+
+def test_an_agent_that_reports_an_error_does_not_pass_on_earlier_code(
+    factory_dir: Path, fresh_repo: Path
+) -> None:
+    rig = real_engine_rig(
+        factory_dir,
+        fresh_repo,
+        [stage_json("implement"), write_ok, "is_error_marker"],
+    )
+    rig.harnesses("codex").script[:] = [stage_json("implement")]  # the review sends it back
+    outcome = rig.runner.start(REQ, OPTS)
+    assert outcome.status is Status.WORKER_FAILED and "reported an error" in outcome.message
+
+
+def test_retried_routing_is_told_why_the_last_try_failed(factory_dir: Path, repo: Path) -> None:
+    rig = make_rig(
+        factory_dir,
+        repo,
+        claude=[stage_json("spec"), stage_json(""), CRASH, stage_json("end")],
+    )
+    rig.runner.start(REQ, OPTS)
+    rig.runner.resume("run-1", "Cancel it", OPTS)
+    rig.runner.retry("run-1", OPTS)
+    assert "boom" in rig.harnesses("claude").calls[3].prompt
+
+
+def test_a_retried_kit_run_is_told_why_the_last_try_failed(factory_dir: Path, repo: Path) -> None:
+    from multiagent_factory.engine import KIT_GOAL_LIMIT, KitEngine
+
+    failed = EngineOutcome(False, "kit:tests_failed")
+    rig = make_rig(
+        factory_dir,
+        repo,
+        claude=[stage_json("implement")],
+        engine=FakeEngine([failed, failed]),
+    )
+    rig.runner.start(REQ, OPTS)
+    rig.runner.retry("run-1", OPTS)
+    assert "kit:tests_failed" in rig.engine.requests[1].notice
+    request = rig.engine.requests[1]
+    request.goal = "x" * (KIT_GOAL_LIMIT * 2)
+    argv = KitEngine().build_argv("kit", request)
+    goal = argv[argv.index("--goal") + 1]
+    assert "kit:tests_failed" in goal and len(goal) <= KIT_GOAL_LIMIT + 200

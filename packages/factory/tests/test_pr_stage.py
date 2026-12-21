@@ -322,7 +322,8 @@ def test_pr_body_is_honest_about_failures_and_missing_review(factory_dir: Path, 
     body = build_pr_body(handmade, rig.config)
     assert "Refs #9" in body and "No independent review result is recorded" in body
     assert (
-        "Checks with a non-zero exit code: gate tests" in body and "kit record unreadable" in body
+        "The last check had a non-zero exit code: gate tests" in body
+        and "kit record unreadable" in body
     )
     assert "No independent review ran." in body
 

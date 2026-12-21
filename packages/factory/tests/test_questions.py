@@ -112,3 +112,27 @@ def test_schema_objects_satisfy_strict_structured_output() -> None:
                 walk(value)
 
     walk(contract.load_schema("stage-result"))
+
+
+def test_blank_recorded_questions_do_not_break_the_record(factory_dir: Path, repo: Path) -> None:
+    rig = paused(factory_dir, repo, ASK)
+    data = json.loads(rig.store.load("run-1").to_json())
+    data["pause"]["questions"] = [""]
+    state = RunState.from_dict(data)
+    assert state.pause is not None and state.pause.questions == []
+    with pytest.raises(OutputInvalid):
+        contract.parse_stage_result({"route": "", "summary": "", "questions": ["  "]})
+
+
+def test_questions_are_shown_when_the_gate_comment_could_not_be_posted(
+    factory_dir: Path, repo: Path
+) -> None:
+    from multiagent_factory.github import Issue
+    from tests.fakes import FakeGitHub
+
+    gh = FakeGitHub(issues={5: Issue(5, "t", "b")}, fail={"comment"})
+    spec = {**stage_json(""), "questions": [ASK]}
+    rig = make_rig(factory_dir, repo, claude=[stage_json("spec"), spec], gh=gh)
+    outcome = rig.runner.start(WorkRequest(issue=5), RunOptions(post=True))
+    assert outcome.status is Status.PUBLISH_FAILED
+    assert outcome.questions[0].recommendation == "Two"

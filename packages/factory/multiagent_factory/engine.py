@@ -355,6 +355,14 @@ def _read_kit_record(repo: Path, record_path: str) -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
+def _kit_goal(req: EngineRequest) -> str:
+    """The goal within the kit's limit, with any retry notice kept at the end."""
+    if not req.notice:
+        return contract.clip(req.goal, KIT_GOAL_LIMIT)
+    notice = "\n\n" + contract.clip(req.notice, KIT_GOAL_LIMIT // 4)
+    return contract.clip(req.goal, KIT_GOAL_LIMIT - len(notice)) + notice
+
+
 def _number(value: object, default: float = 0.0) -> float:
     if isinstance(value, int | float) and not isinstance(value, bool):
         return float(value)
@@ -408,7 +416,7 @@ class KitEngine:
     def build_argv(self, exe: str, req: EngineRequest) -> list[str]:
         """The exact kit command line (exposed for tests)."""
         cfg = req.config
-        goal = contract.clip(req.goal, KIT_GOAL_LIMIT)
+        goal = _kit_goal(req)
         argv = [
             exe,
             "run",
@@ -439,7 +447,7 @@ class KitEngine:
             )
         cfg = req.config
         argv = self.build_argv(exe, req)
-        (req.run_dir / "kit-goal.md").write_text(req.goal, encoding="utf-8", newline="\n")
+        (req.run_dir / "kit-goal.md").write_text(_kit_goal(req), encoding="utf-8", newline="\n")
         outer = cfg.timeout * cfg.max_attempts + 900
         try:
             result = self._runner(argv, cwd=cfg.repo_path, timeout=outer)
@@ -684,7 +692,7 @@ class BuiltinEngine:
                 )
             try:
                 summary = contract.parse_stage_result(req.harness.extract(result)).summary
-            except (OutputInvalid, HarnessError):
+            except OutputInvalid:
                 summary = f"(implementer output was not parseable; raw tail) {result.stdout.strip()[-300:]}"
             try:
                 self._commit(wt, f"factory: {req.run_id} attempt {visit}.{attempt}")

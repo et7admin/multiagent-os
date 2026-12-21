@@ -106,7 +106,7 @@ factory run --issue 42      (or --request "text")
    - Each question carries the known choices, the one the worker recommends, and why. `--accept-recommended` answers the gate with every recommendation; it is refused if any question lacks one.
    - `factory resume <run-id> --answer "..."` continues the run. The foreman re-runs routing for that stage, with the answer included, to pick the route.
 5. **Append the event** to `events.jsonl` and update `state.json`.
-6. **Record the call:** the model asked for, the model the CLI reported, and its tokens go to `state.json`, the stage's `meta.json`, `factory status`, `factory report` and the PR body. What a CLI does not report stays unknown.
+6. **Record the call:** the model asked for, the model the CLI reported, and its tokens go to `state.json`, the stage's `meta.json`, `factory status` and the PR body. `factory report` adds up the tokens per harness. What a CLI does not report stays unknown.
 7. **Cap the loop:** at most `max_stage_visits` per stage (default 3) and 20 transitions per run. Exceeding either is `loop_limit`.
 
 **Implement stage:**
@@ -255,7 +255,7 @@ Where the real CLIs, or building the thing, showed that this document needed adj
 11. **`claude`.** The JSON schema is passed inline (`--json-schema <string>`), as `claude --help` documents; `agy` documents a file option but `claude` does not.
 12. **Sign-in checks.** Preflight and `factory doctor` run `claude auth status` and `codex login status`; `agy` has no status command, so its sign-in is reported as not checked (`WARN`). `factory doctor --offline` skips every check that contacts an account.
 
-13. **What "reported" means.** `claude` names the models in its result. `codex` prints the model it is configured to use, which is not proof of what the provider served. `agy` reports tokens but no model. The kit records tokens but no models. Token counts leave out cached input. A reported model that differs from the one asked for is logged, recorded as a `model_mismatch` event and listed under "Not verified" in the PR; it does not stop the run.
+13. **What "reported" means.** `claude` names the models in its result. `codex` prints the model it is configured to use, which is not proof of what the provider served. `agy` reports tokens but no model. The kit records tokens but no models. `claude`, `agy` and kit counts leave out cached input; `codex` prints one total and does not say how it treats cached input. A reported model that differs from the one asked for is logged, recorded as a `model_mismatch` event and listed under "Not verified" in the PR; it does not stop the run.
 14. **Live check.** `factory doctor --live` sends each harness and model a random code word through the same read-only call a stage uses. It uses some tokens and does not test writing files.
 
 ### Engines

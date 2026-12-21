@@ -352,7 +352,8 @@ def _report_outcome(outcome: RunOutcome, wants_json: bool) -> int:
         _Out.out(f"record: {outcome.record_path}")
     for line in contract.render_questions(outcome.questions):
         _Out.out(line)
-    if outcome.status is Status.WAITING_ON_HUMAN and outcome.run_id:
+    asking = outcome.status is Status.WAITING_ON_HUMAN or bool(outcome.questions)
+    if asking and outcome.run_id:
         _Out.out(f'continue with: factory resume {outcome.run_id} --answer "..."')
         if outcome.questions and all(q.recommendation for q in outcome.questions):
             _Out.out(

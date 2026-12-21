@@ -88,7 +88,7 @@ factory run --issue 42 --post --publish   # --post comments gate questions on th
 | `factory doctor [--json] [--offline \| --live]` | Validate config and check tools, sign-in, repo state, gh repo and label. `--offline` skips every check that contacts an account. `--live` also asks each agent to repeat a code word, which uses some tokens. |
 | `factory intake [--limit N] [--json]` | List open issues with the label and no factory run. |
 | `factory run (--issue N \| --request TEXT) [--publish] [--post] [--json] [--dry-run]` | Run one work item. |
-| `factory resume RUN_ID (--answer TEXT \| --accept-recommended) [--publish] [--post] [--json]` | Continue a run waiting at a gate, or retry a failed publish. `--accept-recommended` takes the recommended answer to every question. |
+| `factory resume RUN_ID (--answer TEXT \| --accept-recommended) [--publish] [--post] [--json]` | Continue a run waiting at a gate, or retry a failed publish. If a gate comment could not be posted, this answers the gate; the questions are in the output and in `factory status`. `--accept-recommended` takes the recommended answer to every question. |
 | `factory retry RUN_ID [--publish] [--post] [--json]` | Run the step that failed again, keeping the steps before it. |
 | `factory status [RUN_ID] [--json]` | List runs or show one. |
 | `factory score RUN_ID [--json]` | Run the sampled scorers against a run. |
@@ -167,7 +167,7 @@ From the v0.1 design, deliberately left out:
 Also worth knowing:
 
 - The `kit` engine needs `multiagent-kit`, which lives in this repository under `packages/kit`. The two have not been run together on a real work item yet.
-- One small issue has been taken from GitHub to a draft pull request with real agents (`codex` building, `agy` reviewing, `builtin` engine, Windows). The `claude` adapter and the spec and retry paths have only been tested with fakes, so expect rough edges. See the notes in [docs/DESIGN.md](docs/DESIGN.md#deviations) and please report what you find.
+- One small issue has been taken from GitHub to a draft pull request with real agents (`codex` building, `agy` reviewing, `builtin` engine, Windows). A second run went through the spec gate, a failed review and `factory retry`, without publishing. The `claude` adapter, the `kit` engine and retrying a failed implement stage have only been tested with fakes, so expect rough edges. See the notes in [docs/DESIGN.md](docs/DESIGN.md#deviations) and please report what you find.
 - The `builtin` engine commits whatever the agent leaves in the worktree, so keep generated files (caches, build output) in the repository's `.gitignore`.
 - A finished handoff cannot be resumed; request changes by starting a new run.
 

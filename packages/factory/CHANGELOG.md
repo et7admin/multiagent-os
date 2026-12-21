@@ -10,11 +10,12 @@ Fixes from the first run with real agents, and four additions that came out of i
 
 - `factory retry RUN_ID` runs only the step that failed and keeps the finished ones.
 - `factory doctor --live` sends every agent a small real prompt and checks the answer.
-- Every agent call is recorded with the model asked for, the model the CLI reported and its tokens. They appear in `factory status`, `factory report` and the PR body.
+- Every agent call is recorded with the model asked for, the model the CLI reported and its tokens. They appear in `factory status` and the PR body, and `factory report` totals the tokens.
 - Gate questions carry choices, a recommendation and a reason. `factory resume RUN_ID --accept-recommended` takes them all.
 
 ### Changed
 
+- The builtin engine stops with `worker_failed` when an agent reports an error or a denied action. Before, a second visit could pass on the earlier code.
 - `questions` in the worker contract are objects. Plain strings from older workers and run records are still accepted.
 - Publishing is refused, before anything is pushed, when the run started from base-branch commits that `origin` does not have. `factory doctor` and the start of a run warn about them.
 - Later stages now get the checks the factory ran, with exit codes and the last output, instead of only the implementer's summary.
