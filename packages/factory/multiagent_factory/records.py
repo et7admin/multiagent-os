@@ -69,6 +69,54 @@ class WorkItem:
 
 
 @dataclass
+class Question:
+    """A decision for a human: the choices, the one the worker would pick, and why."""
+
+    question: str
+    options: list[str] = field(default_factory=list)
+    recommendation: str = ""
+    reason: str = ""
+
+    @classmethod
+    def parse(cls, raw: object) -> Question:
+        """Read a question object, or the plain string that earlier versions recorded."""
+        if isinstance(raw, str):
+            return cls(raw)
+        if not isinstance(raw, dict):
+            raise TypeError("a question must be a string or an object")
+        text = raw.get("question")
+        options = raw.get("options") or []
+        recommendation = raw.get("recommendation") or ""
+        reason = raw.get("reason") or ""
+        if not isinstance(text, str) or not text.strip():
+            raise TypeError("a question needs a non-empty 'question' string")
+        if not isinstance(options, list) or not all(isinstance(o, str) for o in options):
+            raise TypeError("a question's 'options' must be a list of strings")
+        if not isinstance(recommendation, str) or not isinstance(reason, str):
+            raise TypeError("a question's 'recommendation' and 'reason' must be strings")
+        return cls(text.strip(), list(options), recommendation.strip(), reason.strip())
+
+
+@dataclass
+class Invocation:
+    """One agent call: what was asked for, what the CLI reported, and what it used."""
+
+    seq: int
+    stage: str
+    worker: str
+    role: str
+    harness: str
+    model_asked: str | None = None
+    model_reported: str | None = None
+    input_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    duration: float = 0.0
+    exit_code: int = 0
+
+
+@dataclass
 class StageEntry:
     """What one finished stage visit produced."""
 
@@ -78,7 +126,7 @@ class StageEntry:
     route: str
     summary: str
     outputs: dict[str, str] = field(default_factory=dict)
-    questions: list[str] = field(default_factory=list)
+    questions: list[Question] = field(default_factory=list)
 
 
 @dataclass
@@ -100,7 +148,7 @@ class Pause:
     gate: str
     prompt: str
     summary: str
-    questions: list[str] = field(default_factory=list)
+    questions: list[Question] = field(default_factory=list)
 
 
 @dataclass
@@ -142,9 +190,11 @@ class RunState:
     worktree: str = ""
     engine_record: str = ""
     checks: list[CheckRecord] = field(default_factory=list)
+    invocations: list[Invocation] = field(default_factory=list)
     review_notes: list[str] = field(default_factory=list)
     not_verified: list[str] = field(default_factory=list)
     pr_url: str = ""
+    retry_note: str = ""
     message: str = ""
     error: str = ""
 
@@ -162,19 +212,29 @@ class RunState:
                 raise TypeError("work_item must be an object")
             pause_raw = data.get("pause")
             fields = {k: v for k, v in data.items() if k not in {"schema", "work_item", "pause"}}
-            stage_log = [StageEntry(**e) for e in _dicts(fields.pop("stage_log", []))]  # type: ignore[arg-type]
+            stage_log = [StageEntry(**_asked(e)) for e in _dicts(fields.pop("stage_log", []))]  # type: ignore[arg-type]
             answers = [Answer(**a) for a in _dicts(fields.pop("answers", []))]  # type: ignore[arg-type]
             checks = [CheckRecord(**c) for c in _dicts(fields.pop("checks", []))]  # type: ignore[arg-type]
+            calls = [Invocation(**c) for c in _dicts(fields.pop("invocations", []))]  # type: ignore[arg-type]
             return cls(
                 work_item=WorkItem(**item),
-                pause=Pause(**pause_raw) if isinstance(pause_raw, dict) else None,
+                pause=Pause(**_asked(pause_raw)) if isinstance(pause_raw, dict) else None,  # type: ignore[arg-type]
                 stage_log=stage_log,
                 answers=answers,
                 checks=checks,
+                invocations=calls,
                 **fields,  # type: ignore[arg-type]
             )
         except (KeyError, TypeError) as exc:
             raise ValueError(f"malformed run state: {exc}") from exc
+
+
+def _asked(entry: dict[str, object]) -> dict[str, object]:
+    """Turn an entry's recorded questions back into :class:`Question` objects."""
+    raw = entry.get("questions") or []
+    if not isinstance(raw, list):
+        raise TypeError("'questions' must be a list")
+    return {**entry, "questions": [Question.parse(q) for q in raw]}
 
 
 def _dicts(value: object) -> list[dict[str, object]]:

@@ -186,6 +186,7 @@ def build_report(store: RunStore) -> dict[str, object]:
     stage_stats: dict[str, dict[str, object]] = {}
     durations: dict[str, list[float]] = {}
     scorer_rows: dict[str, list[dict[str, object]]] = {}
+    agents: dict[str, dict[str, int]] = {}
     for run_id in run_ids:
         try:
             state = store.load(run_id)
@@ -193,6 +194,11 @@ def build_report(store: RunStore) -> dict[str, object]:
             by_status["unreadable"] = by_status.get("unreadable", 0) + 1
             continue
         by_status[state.status] = by_status.get(state.status, 0) + 1
+        for call in state.invocations:
+            seen = agents.setdefault(call.harness, {"calls": 0, "tokens": 0, "not_reported": 0})
+            seen["calls"] += 1
+            seen["tokens"] += call.total_tokens or 0
+            seen["not_reported"] += int(call.total_tokens is None)
         for event in store.read_events(run_id):
             if event.get("event") != "stage_finished":
                 continue
@@ -230,6 +236,7 @@ def build_report(store: RunStore) -> dict[str, object]:
     return {
         "runs": {"total": len(run_ids), "by_status": by_status},
         "stages": stage_stats,
+        "agents": agents,
         "scorers": scorers,
         "failing_scorers": failing,
     }
@@ -255,6 +262,13 @@ def format_report(report: dict[str, object]) -> str:
         lines.append(
             f"  {stage}: {entry['count']} visits ({statuses}); mean {mean if mean is not None else '-'}s"
         )
+    agents = report["agents"]
+    assert isinstance(agents, dict)
+    if agents:
+        lines.append("agents (tokens leave out cached input and scorers):")
+    for name, seen in sorted(agents.items()):
+        gap = f" ({seen['not_reported']} calls reported none)" if seen["not_reported"] else ""
+        lines.append(f"  {name}: {seen['calls']} calls, {seen['tokens']:,} tokens{gap}")
     lines.append("scorers:")
     scorers = report["scorers"]
     assert isinstance(scorers, dict)

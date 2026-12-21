@@ -1,4 +1,4 @@
-"""Command line interface: ``factory init|doctor|intake|run|resume|status|score|report``."""
+"""Command line interface: ``factory init|doctor|intake|run|resume|retry|status|score|report``."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
 
-from multiagent_factory import __version__
+from multiagent_factory import __version__, contract
 from multiagent_factory.config import FactoryConfig, load_config
 from multiagent_factory.doctor import PASS, WARN, doctor_exit_code, run_doctor
 from multiagent_factory.engine import Engine, Git
@@ -23,6 +23,7 @@ from multiagent_factory.harness import HarnessFactory, default_harness_factory
 from multiagent_factory.proc import ProcRunner, run_process
 from multiagent_factory.records import Clock, RunIdFactory, RunStore, utc_now
 from multiagent_factory.runner import (
+    RETRYABLE,
     Runner,
     RunOptions,
     RunOutcome,
@@ -31,6 +32,7 @@ from multiagent_factory.runner import (
 )
 from multiagent_factory.scoring import build_report, format_report, report_json, score_run
 from multiagent_factory.statuses import ConfigError, FactoryError, Status, exit_code_for
+from multiagent_factory.usage import describe_model, describe_tokens
 
 EXAMPLES = ("single-repo", "issue-to-pr")
 DEFAULT_CONFIG = "factory.toml"
@@ -84,10 +86,16 @@ def _parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="validate the config and check tools and sign-in")
     common(doctor)
-    doctor.add_argument(
+    reach = doctor.add_mutually_exclusive_group()
+    reach.add_argument(
         "--offline",
         action="store_true",
         help="skip every check that contacts an account (sign-in, gh repo and label)",
+    )
+    reach.add_argument(
+        "--live",
+        action="store_true",
+        help="also send every agent a small real prompt (uses some tokens)",
     )
 
     intake = sub.add_parser("intake", help="list open labelled issues that have no factory run yet")
@@ -110,9 +118,21 @@ def _parser() -> argparse.ArgumentParser:
     resume = sub.add_parser("resume", help="continue a run that is waiting at a gate")
     common(resume)
     resume.add_argument("run_id")
-    resume.add_argument("--answer", required=True, help="the human answer for the gate")
+    reply = resume.add_mutually_exclusive_group(required=True)
+    reply.add_argument("--answer", help="the human answer for the gate")
+    reply.add_argument(
+        "--accept-recommended",
+        action="store_true",
+        help="go ahead with the recommended answer to every question at the gate",
+    )
     resume.add_argument("--publish", action="store_true")
     resume.add_argument("--post", action="store_true")
+
+    retry = sub.add_parser("retry", help="run the step that failed again, keeping earlier steps")
+    common(retry)
+    retry.add_argument("run_id")
+    retry.add_argument("--publish", action="store_true")
+    retry.add_argument("--post", action="store_true")
 
     status = sub.add_parser("status", help="show one run or list all runs")
     common(status)
@@ -179,6 +199,8 @@ def _dispatch(args: argparse.Namespace, deps: Deps) -> int:
     )
     if args.command == "run":
         return _cmd_run(args, runner)
+    if args.command == "retry":
+        return _cmd_retry(args, runner)
     return _cmd_resume(args, runner)
 
 
@@ -187,7 +209,7 @@ def _config_failure(command: str, exc: ConfigError, wants_json: bool) -> int:
     for problem in exc.problems:
         _Out.err(f"  - {problem}")
     code = exit_code_for(Status.CONFIG_INVALID)
-    if command in ("run", "resume") and wants_json:
+    if command in ("run", "resume", "retry") and wants_json:
         _Out.out(_summary_json(None, Status.CONFIG_INVALID, None))
     return code
 
@@ -274,6 +296,7 @@ def _cmd_doctor(
         which=deps.which,
         runner=deps.runner,
         offline=args.offline,
+        live=args.live,
     )
     code = doctor_exit_code(checks)
     if args.json:
@@ -327,8 +350,16 @@ def _report_outcome(outcome: RunOutcome, wants_json: bool) -> int:
     _Out.out(f"{outcome.status.value} (exit {outcome.exit_code}): {outcome.message}")
     if outcome.record_path is not None:
         _Out.out(f"record: {outcome.record_path}")
+    for line in contract.render_questions(outcome.questions):
+        _Out.out(line)
     if outcome.status is Status.WAITING_ON_HUMAN and outcome.run_id:
         _Out.out(f'continue with: factory resume {outcome.run_id} --answer "..."')
+        if outcome.questions and all(q.recommendation for q in outcome.questions):
+            _Out.out(
+                f"or take every recommendation: factory resume {outcome.run_id} --accept-recommended"
+            )
+    if outcome.status in RETRYABLE and outcome.run_id:
+        _Out.out(f"run the failed step again with: factory retry {outcome.run_id}")
     if wants_json:
         _Out.out(_summary_json(outcome.run_id, outcome.status, outcome.record_path))
     return outcome.exit_code
@@ -354,8 +385,15 @@ def _cmd_run(args: argparse.Namespace, runner: Runner) -> int:
 
 def _cmd_resume(args: argparse.Namespace, runner: Runner) -> int:
     outcome = runner.resume(
-        args.run_id, args.answer, RunOptions(publish=args.publish, post=args.post)
+        args.run_id,
+        None if args.accept_recommended else args.answer,
+        RunOptions(publish=args.publish, post=args.post),
     )
+    return _report_outcome(outcome, args.json)
+
+
+def _cmd_retry(args: argparse.Namespace, runner: Runner) -> int:
+    outcome = runner.retry(args.run_id, RunOptions(publish=args.publish, post=args.post))
     return _report_outcome(outcome, args.json)
 
 
@@ -410,10 +448,15 @@ def _cmd_status(args: argparse.Namespace, store: RunStore) -> int:
         _Out.out(f"message: {state.message}")
     if state.pause:
         _Out.out(f"waiting at {state.pause.gate!r} ({state.pause.stage}): {state.pause.prompt}")
-        for question in state.pause.questions:
-            _Out.out(f"  question: {question}")
+        for line in contract.render_questions(state.pause.questions):
+            _Out.out(f"  {line}")
     for check in state.checks:
         _Out.out(f"check: {check.name} exit {check.exit_code}")
+    for call in state.invocations:
+        _Out.out(
+            f"agent: {call.stage} {call.harness}, model {describe_model(call)}, "
+            f"tokens {describe_tokens(call.total_tokens)}"
+        )
     return 0
 
 

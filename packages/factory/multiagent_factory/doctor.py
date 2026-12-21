@@ -2,23 +2,33 @@
 
 from __future__ import annotations
 
+import secrets
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from multiagent_factory import contract
 from multiagent_factory.config import FactoryConfig, load_config
 from multiagent_factory.engine import KIT_BINARY, Git, GitError
 from multiagent_factory.github import GitHubClient, GitHubError
-from multiagent_factory.harness import Harness, HarnessError, HarnessFactory
+from multiagent_factory.harness import Harness, HarnessError, HarnessFactory, OutputInvalid
 from multiagent_factory.proc import ProcessStartError, ProcRunner, run_process, split_command
 from multiagent_factory.statuses import ConfigError, Status, exit_code_for
+from multiagent_factory.usage import describe_tokens, same_model
 
 PASS = "PASS"
 WARN = "WARN"
 FAIL = "FAIL"
 PLACEHOLDER_REPO = "owner/name"
 BASE_PUSHED = "base branch pushed"
+LIVE_TIMEOUT = 180
+CodeFactory = Callable[[], str]
+
+
+def new_code() -> str:
+    """A code word an agent cannot guess, so repeating it proves the prompt arrived."""
+    return f"factory-{secrets.token_hex(4)}"
 
 
 @dataclass(frozen=True)
@@ -157,6 +167,68 @@ def _harness_checks(
     return checks
 
 
+def live_checks(
+    config: FactoryConfig, harnesses: HarnessFactory, earlier: list[Check], make_code: CodeFactory
+) -> list[Check]:
+    """Ask every agent and model the blueprint uses to repeat a random code word.
+
+    This is the same read-only call a stage makes, so it proves that the prompt arrives and the
+    answer can be read. It costs a few tokens per agent and does not try writing files.
+    """
+    failed = {c.name for c in earlier if c.status == FAIL}
+    if failed & {"git", "repository"}:
+        return [Check("live", WARN, "not tried: the repository check failed")]
+    checks: list[Check] = []
+    for name, model in sorted({(w.harness, w.model or "") for w in config.used_workers()}):
+        label = f"live {name}" + (f" ({model})" if model else "")
+        if failed & {f"harness {name}", f"auth {name}"}:
+            checks.append(Check(label, WARN, "not tried: an earlier check of it failed"))
+        else:
+            checks.append(_live_check(config, harnesses(name), label, model or None, make_code()))
+    return checks
+
+
+def _live_check(
+    config: FactoryConfig, harness: Harness, label: str, model: str | None, code: str
+) -> Check:
+    prompt = (
+        "This is a connection test. Do not read files or run anything. "
+        f'The code word is {code}. Set "summary" to exactly that code word, "route" to "", and '
+        f'"outputs" and "questions" to [].\n\n# Output contract\n{contract.CONTRACT_TEXT}\n'
+    )
+    timeout = min(config.timeout, LIVE_TIMEOUT)
+    try:
+        result = harness.invoke(
+            prompt,
+            cwd=config.repo_path,
+            timeout=timeout,
+            schema=contract.load_schema("stage-result"),
+            model=model,
+        )
+        if result.timed_out:
+            return Check(label, FAIL, f"no answer within {timeout}s")
+        if result.exit_code != 0:
+            detail = " ".join(result.stderr.split())[-300:]
+            return Check(label, FAIL, f"exited {result.exit_code}: {detail or 'no message'}")
+        answer = contract.parse_stage_result(harness.extract(result)).summary
+    except (HarnessError, OutputInvalid, ProcessStartError) as exc:
+        return Check(label, FAIL, str(exc)[:300])
+    if answer.strip(" \n.\"'`") != code:
+        return Check(
+            label,
+            FAIL,
+            f"answered without the code word, so it may not see its prompt: {answer[:80]!r}",
+        )
+    used = harness.usage(result)
+    detail = (
+        f"repeated the code word in {result.duration:.0f}s; "
+        f"model {used.model or 'not reported'}; tokens {describe_tokens(used.total_tokens)}"
+    )
+    if same_model(model, used.model) is False:
+        return Check(label, WARN, f"another model answered: {detail}")
+    return Check(label, PASS, detail)
+
+
 def _is_store_placeholder(exe: str, runner: ProcRunner) -> bool:
     """True for the Windows ``python`` alias that only offers to open the Microsoft Store.
 
@@ -251,6 +323,8 @@ def run_doctor(
     which: Callable[[str], str | None] = shutil.which,
     runner: ProcRunner = run_process,
     offline: bool = False,
+    live: bool = False,
+    make_code: CodeFactory = new_code,
 ) -> list[Check]:
     """Validate the config, then check the environment it needs."""
     try:
@@ -278,6 +352,8 @@ def run_doctor(
         check_remote=not offline,
         remote_severity=WARN,
     )
+    if live:
+        checks += live_checks(config, harnesses, checks, make_code)
     return checks
 
 

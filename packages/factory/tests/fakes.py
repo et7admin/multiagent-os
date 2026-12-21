@@ -11,6 +11,7 @@ from multiagent_factory.engine import EngineOutcome, EngineRequest
 from multiagent_factory.github import GitHubError, Issue, PullRequest
 from multiagent_factory.harness import HarnessError, HarnessResult, OutputInvalid, last_json_object
 from multiagent_factory.proc import ProcResult, run_process
+from multiagent_factory.usage import Usage
 
 
 def stage_json(
@@ -65,6 +66,7 @@ class FakeHarness:
         self.installed = installed
         self.signed_in = signed_in
         self.calls: list[Call] = []
+        self.reports = Usage()
 
     def locate(self) -> str | None:
         return f"/fake/bin/{self.name}" if self.installed else None
@@ -104,6 +106,9 @@ class FakeHarness:
         if data is None:
             raise OutputInvalid("fake output contains no JSON object")
         return data
+
+    def usage(self, result: HarnessResult) -> Usage:
+        return self.reports
 
 
 class FakeHarnesses:

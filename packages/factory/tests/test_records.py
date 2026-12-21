@@ -10,6 +10,7 @@ from multiagent_factory.records import (
     Answer,
     CheckRecord,
     Pause,
+    Question,
     RunState,
     RunStore,
     StageEntry,
@@ -50,10 +51,10 @@ def test_atomic_write_replaces_and_leaves_no_temp_files(tmp_path: Path) -> None:
 def test_state_round_trip(tmp_path: Path) -> None:
     store = RunStore(tmp_path / "runs", lambda: NOW)
     state = make_state()
-    state.stage_log.append(StageEntry(1, "intake", 1, "spec", "sum", {"a": "b"}, ["q"]))
+    state.stage_log.append(StageEntry(1, "intake", 1, "spec", "sum", {"a": "b"}, [Question("q")]))
     state.answers.append(Answer("spec", "spec-review", "yes", iso(NOW)))
     state.checks.append(CheckRecord("tests", "pytest", 0, 1.5, "log.txt"))
-    state.pause = Pause("gate", "spec", "spec-review", "ask", "summary", ["q?"])
+    state.pause = Pause("gate", "spec", "spec-review", "ask", "summary", [Question("q?")])
     state.visits = {"intake": 1}
     store.create(state)
     loaded = store.load(state.run_id)

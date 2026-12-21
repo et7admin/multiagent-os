@@ -99,13 +99,15 @@ factory run --issue 42      (or --request "text")
    - the allowed routes, each as `to` + `when`;
    - the output contract.
 2. **Invoke the harness** (see Harnesses) with the prompt on stdin, a timeout, and no shell.
-3. **Parse the result.** The worker must return JSON matching `stage-result.schema.json`: `{"route": "<to>", "summary": "...", "outputs": {...}, "questions": [...]}`. The route must be one of this stage's allowed `to` values; anything else is `worker_output_invalid`.
+3. **Parse the result.** The worker must return JSON matching `stage-result.schema.json`: `{"route": "<to>", "summary": "...", "outputs": {...}, "questions": [{"question", "options", "recommendation", "reason"}]}`. The route must be one of this stage's allowed `to` values; anything else is `worker_output_invalid`.
 4. **If the stage has a gate**, then once the worker finishes, the run stops with status `waiting_on_human`:
    - The gate question, the summary and the worker's `questions` are written to the record.
    - With `--post`, they are also posted as an issue comment through `gh`.
+   - Each question carries the known choices, the one the worker recommends, and why. `--accept-recommended` answers the gate with every recommendation; it is refused if any question lacks one.
    - `factory resume <run-id> --answer "..."` continues the run. The foreman re-runs routing for that stage, with the answer included, to pick the route.
 5. **Append the event** to `events.jsonl` and update `state.json`.
-6. **Cap the loop:** at most `max_stage_visits` per stage (default 3) and 20 transitions per run. Exceeding either is `loop_limit`.
+6. **Record the call:** the model asked for, the model the CLI reported, and its tokens go to `state.json`, the stage's `meta.json`, `factory status`, `factory report` and the PR body. What a CLI does not report stays unknown.
+7. **Cap the loop:** at most `max_stage_visits` per stage (default 3) and 20 transitions per run. Exceeding either is `loop_limit`.
 
 **Implement stage:**
 - **`engine = "kit"`:** shell-free call to `multiagent-kit run --repo <path> --goal <goal> --engine <claude|agy> --reviewer <reviewer> --json`.
@@ -137,6 +139,12 @@ factory run --issue 42      (or --request "text")
   - a "Not verified" section.
 - If the PR exists, update its body instead.
 - The push is the only remote write besides issue comments. It runs only if `--publish` is passed (or `publish = true` is set in config); otherwise the stage stops with `waiting_on_human`, saying the branch is ready locally.
+
+**Retry:** `factory retry <run-id>` runs the failed stage again after `worker_failed`, `worker_output_invalid` or `implement_failed`.
+- Finished stages are kept, and the failed visit does not count towards `max_stage_visits`.
+- The worker is told why the last try failed. The builtin engine continues in the same worktree; the kit engine starts a fresh kit run.
+- If only the routing after a human answer failed, the recorded answer is routed again. A gate nobody answered is never passed.
+- It is refused, like `resume`, if the configured reviewer now uses a harness that wrote code in this run.
 
 **Handoff:** a worker stage with a gate. The final status is `handed_off`.
 
@@ -182,10 +190,11 @@ Harness lookup uses `shutil.which`, and a missing binary is `preflight_failed`. 
 
 ```
 factory init [--path DIR] [--example single-repo|issue-to-pr]   # writes factory.toml, workers/, skills/, scorers/
-factory doctor [--json]                                           # config validation + tool/auth checks
+factory doctor [--json] [--offline | --live]                      # config validation + tool/auth checks
 factory intake [--limit N] [--json]                               # open issues with the label and no open factory run
 factory run (--issue N | --request TEXT) [--publish] [--post] [--json] [--dry-run]
-factory resume RUN_ID --answer TEXT [--publish] [--post] [--json]
+factory resume RUN_ID (--answer TEXT | --accept-recommended) [--publish] [--post] [--json]
+factory retry RUN_ID [--publish] [--post] [--json]                # run the failed stage again
 factory status [RUN_ID] [--json]
 factory score RUN_ID [--json]
 factory report [--json]
@@ -206,6 +215,7 @@ multiagent_factory/
   engine.py        # kit adapter + builtin gated engine
   runner.py        # stage loop, gates, resume, records
   records.py       # run id, state.json, events.jsonl, atomic writes
+  usage.py         # models and tokens, as each CLI reports them
   scoring.py       # scorers, sampling, report
   doctor.py
   schemas/stage-result.schema.json  schemas/score.schema.json
@@ -245,19 +255,22 @@ Where the real CLIs, or building the thing, showed that this document needed adj
 11. **`claude`.** The JSON schema is passed inline (`--json-schema <string>`), as `claude --help` documents; `agy` documents a file option but `claude` does not.
 12. **Sign-in checks.** Preflight and `factory doctor` run `claude auth status` and `codex login status`; `agy` has no status command, so its sign-in is reported as not checked (`WARN`). `factory doctor --offline` skips every check that contacts an account.
 
+13. **What "reported" means.** `claude` names the models in its result. `codex` prints the model it is configured to use, which is not proof of what the provider served. `agy` reports tokens but no model. The kit records tokens but no models. Token counts leave out cached input. A reported model that differs from the one asked for is logged, recorded as a `model_mismatch` event and listed under "Not verified" in the PR; it does not stop the run.
+14. **Live check.** `factory doctor --live` sends each harness and model a random code word through the same read-only call a stage uses. It uses some tokens and does not test writing files.
+
 ### Engines
 
-13. **Kit engine limits.** The kit's `--engine` accepts only `claude` or `agy`, and `--reviewer` only `claude`, `codex` or `both`. Config validation rejects other combinations as `config_invalid`. The goal passed to `--goal` is clipped to 20,000 characters (command-line length) and the full text is saved as `kit-goal.md`. A process exit code that disagrees with the JSON `exit_code` is treated as a failure. Each implement visit starts a fresh kit run from the base branch.
-14. **`implement.reviewer`.** For `builtin` there is no engine-internal review; the review stage is a blueprint stage. `reviewer` is validated for cross-family, and it is the default harness for workers with `role: review` that do not set one. `reviewer = "both"` is kit-only.
-15. **Builtin continues on one worktree.** A second visit to the implement stage (after review findings) continues on the same branch and worktree and skips the baseline run. The protected-path and skip-marker checks compare against the base commit cumulatively, so a later attempt can repair an earlier violation.
-16. **Push refspec.** The push is `git push -u origin refs/heads/<branch>:refs/heads/<branch>`. No force flag exists in the code.
+15. **Kit engine limits.** The kit's `--engine` accepts only `claude` or `agy`, and `--reviewer` only `claude`, `codex` or `both`. Config validation rejects other combinations as `config_invalid`. The goal passed to `--goal` is clipped to 20,000 characters (command-line length) and the full text is saved as `kit-goal.md`. A process exit code that disagrees with the JSON `exit_code` is treated as a failure. Each implement visit starts a fresh kit run from the base branch.
+16. **`implement.reviewer`.** For `builtin` there is no engine-internal review; the review stage is a blueprint stage. `reviewer` is validated for cross-family, and it is the default harness for workers with `role: review` that do not set one. `reviewer = "both"` is kit-only.
+17. **Builtin continues on one worktree.** A second visit to the implement stage (after review findings) continues on the same branch and worktree and skips the baseline run. The protected-path and skip-marker checks compare against the base commit cumulatively, so a later attempt can repair an earlier violation.
+18. **Push refspec.** The push is `git push -u origin refs/heads/<branch>:refs/heads/<branch>`. No force flag exists in the code.
 
 ### Stages and scoring
 
-17. **Read-only spec stage.** Because non-implement stages are read-only, the spec worker returns its spec in `outputs` (name `spec`) instead of writing `specs/<id>/PRODUCT.md`. The factory shows it at the gate and passes the approved text to the implementer. The adapted skills say so.
-18. **Scorers.** `sampling_rate` is a percentage from 0 to 100. A scorer is skipped when none of its `stages` ran, when it already scored the run, or when the sampling roll says no. If the diff cannot be computed (for example the branch was deleted after merge) the score is still recorded, with `diff_available: false`.
-19. **Intake.** `factory intake` skips issues that already have a run record, except runs that ended `config_invalid` or `preflight_failed` (no agent work happened), so a scheduled intake does not loop on a failing issue.
-20. **Extra modules.** `statuses.py` (status table and error types), `proc.py` (process runner and tree kill) and `contract.py` (prompt assembly and result parsing) sit beside the layout above, so `harness.py`, `github.py` and `engine.py` do not import each other for basics.
+19. **Read-only spec stage.** Because non-implement stages are read-only, the spec worker returns its spec in `outputs` (name `spec`) instead of writing `specs/<id>/PRODUCT.md`. The factory shows it at the gate and passes the approved text to the implementer. The adapted skills say so.
+20. **Scorers.** `sampling_rate` is a percentage from 0 to 100. A scorer is skipped when none of its `stages` ran, when it already scored the run, or when the sampling roll says no. If the diff cannot be computed (for example the branch was deleted after merge) the score is still recorded, with `diff_available: false`.
+21. **Intake.** `factory intake` skips issues that already have a run record, except runs that ended `config_invalid` or `preflight_failed` (no agent work happened), so a scheduled intake does not loop on a failing issue.
+22. **Extra modules.** `statuses.py` (status table and error types), `proc.py` (process runner and tree kill) and `contract.py` (prompt assembly and result parsing) sit beside the layout above, so `harness.py`, `github.py` and `engine.py` do not import each other for basics.
 
 ### Not verified
 

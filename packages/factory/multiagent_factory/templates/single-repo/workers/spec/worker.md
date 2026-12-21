@@ -16,7 +16,8 @@ decisions the implementation must respect. You do not implement or review.
    spans several modules or has real trade-offs.
 3. Return the spec text in `outputs` under the name `spec`. You cannot write files; the factory
    posts the spec at the human gate and passes the approved text to the implementer.
-4. List every open decision in `questions` instead of guessing.
+4. List every open decision in `questions` instead of guessing. Give the choices, the one you
+   recommend and why, so the person can simply agree.
 
 ## Rules
 

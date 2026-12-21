@@ -11,20 +11,27 @@ from importlib import resources
 from multiagent_factory.blueprint import Route, Stage
 from multiagent_factory.config import Scorer, Skill, Worker
 from multiagent_factory.harness import OutputInvalid
-from multiagent_factory.records import Answer, CheckRecord, StageEntry, WorkItem
+from multiagent_factory.records import Answer, CheckRecord, Question, StageEntry, WorkItem
 
 MAX_BLOCK_CHARS = 20_000
 MAX_DIFF_CHARS = 120_000
 MAX_CHECK_OUTPUT_BYTES = 4_000
+MAX_FAILURE_CHARS = 2_000
 
 CONTRACT_TEXT = """\
 Return ONLY one JSON object, with no prose and no code fences around it:
 {"route": "<one allowed route>", "summary": "<what you did and found>", \
-"outputs": [{"name": "<key>", "value": "<text>"}], "questions": ["<open question for a human>"]}
+"outputs": [{"name": "<key>", "value": "<text>"}], \
+"questions": [{"question": "<decision a human must make>", "options": ["<choice>", "<choice>"], \
+"recommendation": "<the choice you would make>", "reason": "<why, in one sentence>"}]}
 - "route" must be exactly one of the allowed routes listed above.
 - "summary" is a short factual report. Never claim a check passed unless you saw it pass.
 - "outputs" carries named results for later stages (for example a spec or a list of findings).
-- "questions" lists anything a human must decide. Use [] when there are none."""
+- "questions" lists anything a human must decide. Use [] when there are none.
+  - Ask one decision per question, in plain words a non-specialist can answer.
+  - Give 2 to 4 "options" when the choices are known, else [].
+  - Always give the "recommendation" you would act on, copied from "options" when there are any.
+  - Do not ask what the work item or the code already settles, and do not ask for approval itself."""
 
 
 @dataclass(frozen=True)
@@ -34,7 +41,7 @@ class StageResult:
     route: str
     summary: str
     outputs: dict[str, str]
-    questions: list[str]
+    questions: list[Question]
 
 
 def load_schema(name: str) -> dict[str, object]:
@@ -91,12 +98,42 @@ def _parse_outputs(raw: object) -> dict[str, str]:
     raise OutputInvalid("'outputs' must be a list of {name, value} objects or an object")
 
 
-def _parse_questions(raw: object) -> list[str]:
+def _parse_questions(raw: object) -> list[Question]:
     if raw is None:
         return []
-    if not isinstance(raw, list) or not all(isinstance(q, str) for q in raw):
-        raise OutputInvalid("'questions' must be a list of strings")
-    return [str(q) for q in raw]
+    if not isinstance(raw, list):
+        raise OutputInvalid("'questions' must be a list")
+    try:
+        return [Question.parse(q) for q in raw]
+    except TypeError as exc:
+        raise OutputInvalid(f"'questions' is malformed: {exc}") from exc
+
+
+def render_questions(questions: Sequence[Question]) -> list[str]:
+    """Numbered questions with their options, the recommended one marked."""
+    lines: list[str] = []
+    for number, q in enumerate(questions, 1):
+        lines.append(f"{number}. {q.question}")
+        for option in q.options:
+            mark = " (recommended)" if option.strip() == q.recommendation else ""
+            lines.append(f"   - {option}{mark}")
+        if q.recommendation and q.recommendation not in [o.strip() for o in q.options]:
+            lines.append(f"   - Recommended: {q.recommendation}")
+        if q.reason:
+            lines.append(f"   - Why: {q.reason}")
+    return lines
+
+
+def recommended_answer(questions: Sequence[Question]) -> str:
+    """The answer that takes every recommendation. Raises ValueError when one is missing."""
+    if not questions:
+        raise ValueError("the gate has no questions, so there is nothing recommended to accept")
+    missing = [str(n) for n, q in enumerate(questions, 1) if not q.recommendation]
+    if missing:
+        raise ValueError(f"no recommendation was given for question {', '.join(missing)}")
+    lines = ["Go ahead, using the recommended answer to every question:"]
+    lines += [f"{n}. {q.question} -> {q.recommendation}" for n, q in enumerate(questions, 1)]
+    return "\n".join(lines)
 
 
 def untrusted(label: str, text: str) -> str:
@@ -134,7 +171,7 @@ def render_prior(entries: Sequence[StageEntry]) -> str:
             lines += [f"### output: {name}", clip(value, MAX_BLOCK_CHARS)]
         if entry.questions:
             lines.append("### questions")
-            lines += [f"- {q}" for q in entry.questions]
+            lines += render_questions(entry.questions)
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -153,6 +190,22 @@ def render_checks(checks: Sequence[CheckRecord], last_output: str = "") -> str:
     if last_output.strip():
         output = tail_bytes(last_output.strip(), MAX_CHECK_OUTPUT_BYTES)
         lines += [f"Output of '{checks[-1].name}':", untrusted("check-output", output)]
+    return "\n".join(lines)
+
+
+def render_retry(message: str, *, same_tree: bool) -> str:
+    """Tell a worker that an earlier try of its stage failed, and why."""
+    if not message:
+        return ""
+    lines = [
+        "# Retry",
+        "An earlier try of this stage did not finish. The factory recorded this reason:",
+        untrusted("failure", clip(message, MAX_FAILURE_CHARS)),
+    ]
+    if same_tree:
+        lines.append(
+            "Files from that try may already be in the working tree. Check them before you go on."
+        )
     return "\n".join(lines)
 
 
@@ -209,7 +262,7 @@ def build_worker_prompt(
         parts.append(
             f"# Human gate\nAfter you finish, the run pauses at the gate '{stage.gate.name}': "
             f'{stage.gate.prompt}\nA person decides what happens next, so set "route" to "" '
-            'and put anything they must decide in "questions".'
+            'and put anything they must decide in "questions", each with your recommendation.'
         )
         parts.append(f"# Routes a person may take after the gate\n{render_routes(stage.routes)}")
     else:

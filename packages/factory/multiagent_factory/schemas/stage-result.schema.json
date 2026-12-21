@@ -28,8 +28,25 @@
     },
     "questions": {
       "type": "array",
-      "description": "Questions a human must answer. Empty when there are none.",
-      "items": { "type": "string" }
+      "description": "Decisions a human must make. Empty when there are none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["question", "options", "recommendation", "reason"],
+        "properties": {
+          "question": { "type": "string" },
+          "options": {
+            "type": "array",
+            "description": "The known choices. Empty when the answer is free text.",
+            "items": { "type": "string" }
+          },
+          "recommendation": {
+            "type": "string",
+            "description": "The answer the worker would act on, copied from options when there are any."
+          },
+          "reason": { "type": "string", "description": "Why, in one sentence." }
+        }
+      }
     }
   }
 }

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Protocol
 
 from multiagent_factory.proc import ProcResult, ProcRunner, run_process
+from multiagent_factory.usage import Usage, agy_usage, claude_usage, codex_usage
 
 HarnessResult = ProcResult
 READ_ONLY_TOOLS = "Read,Glob,Grep"
@@ -53,6 +54,9 @@ class Harness(Protocol):
 
     def extract(self, result: HarnessResult) -> dict[str, object]:
         """Pull the JSON object out of a finished invocation."""
+
+    def usage(self, result: HarnessResult) -> Usage:
+        """What the CLI reported about the model and tokens. Never raises."""
 
 
 HarnessFactory = Callable[[str], Harness]
@@ -123,6 +127,9 @@ class _BaseHarness:
             raise OutputInvalid(f"{self.name} output contains no JSON object")
         return data
 
+    def usage(self, result: HarnessResult) -> Usage:
+        return Usage()
+
 
 class ClaudeHarness(_BaseHarness):
     """``claude -p`` with a JSON schema and an envelope parser."""
@@ -179,6 +186,9 @@ class ClaudeHarness(_BaseHarness):
                 return data
         raise OutputInvalid("claude envelope has no structured_output and no JSON in 'result'")
 
+    def usage(self, result: HarnessResult) -> Usage:
+        return claude_usage(result)
+
 
 class CodexHarness(_BaseHarness):
     """``codex exec`` reading the prompt from stdin."""
@@ -219,6 +229,9 @@ class CodexHarness(_BaseHarness):
                 schema_file.write_text(json.dumps(schema), encoding="utf-8")
             argv = self.build_argv(exe, schema_file=schema_file, model=model, writable=writable)
             return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout)
+
+    def usage(self, result: HarnessResult) -> Usage:
+        return codex_usage(result)
 
 
 class AgyHarness(_BaseHarness):
@@ -278,6 +291,9 @@ class AgyHarness(_BaseHarness):
             if data is not None:
                 return data
         raise OutputInvalid("agy envelope has no structured_output and no JSON in 'response'")
+
+    def usage(self, result: HarnessResult) -> Usage:
+        return agy_usage(result)
 
 
 _HARNESS_CLASSES: Mapping[str, type[ClaudeHarness] | type[CodexHarness] | type[AgyHarness]] = {

@@ -26,8 +26,9 @@ from multiagent_factory.proc import (
     run_process,
     split_command,
 )
-from multiagent_factory.records import Answer, CheckRecord, StageEntry, WorkItem
+from multiagent_factory.records import Answer, CheckRecord, Invocation, StageEntry, WorkItem
 from multiagent_factory.statuses import FactoryError, Status
+from multiagent_factory.usage import make_invocation, usage_from_counts
 
 FORBIDDEN_ADDED: tuple[str, ...] = (
     "pytest.mark.skip",
@@ -251,6 +252,7 @@ class EngineRequest:
     answers: list[Answer]
     goal: str
     previous: PreviousWork | None = None
+    notice: str = ""  # added to the first attempt, for example why the last try failed
 
 
 @dataclass
@@ -268,6 +270,15 @@ class EngineOutcome:
     checks: list[CheckRecord] = field(default_factory=list)
     review_notes: list[str] = field(default_factory=list)
     not_verified: list[str] = field(default_factory=list)
+    invocations: list[Invocation] = field(default_factory=list)
+
+
+class EngineStopped(FactoryError):
+    """The engine could not finish. ``outcome`` holds the work and evidence so far, for a retry."""
+
+    def __init__(self, status: Status, message: str, outcome: EngineOutcome) -> None:
+        super().__init__(status, message)
+        self.outcome = outcome
 
 
 class Engine(Protocol):
@@ -344,6 +355,43 @@ def _read_kit_record(repo: Path, record_path: str) -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
+def _number(value: object, default: float = 0.0) -> float:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return float(value)
+    return default
+
+
+def _kit_invocations(record: dict[str, object], req: EngineRequest) -> list[Invocation]:
+    """The kit's own agent calls. The kit records tokens but no model names."""
+    calls: list[tuple[str, str, str, dict[str, object]]] = []
+    engine = req.worker.harness
+    attempts = record.get("attempts")
+    for attempt in attempts if isinstance(attempts, list) else []:
+        turn = _as_dict(_as_dict(attempt).get(engine))
+        if turn:
+            calls.append((req.worker.name, req.worker.role, engine, turn))
+    rounds = _as_dict(record.get("review")).get("rounds")
+    for item in rounds if isinstance(rounds, list) else []:
+        turn = _as_dict(item)
+        if turn:
+            reviewer = str(turn.get("reviewer") or req.config.reviewer)
+            calls.append(("kit review", "review", reviewer, turn))
+    return [
+        make_invocation(
+            usage_from_counts(turn.get("usage")),
+            seq=req.seq,
+            stage=req.stage.name,
+            worker=worker,
+            role=role,
+            harness=harness,
+            asked=None,
+            duration=_number(turn.get("duration_s")),
+            exit_code=int(_number(turn.get("exit_code"), -1)),
+        )
+        for worker, role, harness, turn in calls
+    ]
+
+
 class KitEngine:
     """Runs ``multiagent-kit run`` and maps its statuses onto factory outcomes."""
 
@@ -417,6 +465,7 @@ class KitEngine:
             )
         record = _read_kit_record(cfg.repo_path, summary.record_path)
         outcome = self._outcome_from_record(summary, record, cfg)
+        outcome.invocations = _kit_invocations(record or {}, req)
         if summary.status not in KIT_SUCCESS:
             outcome.success = False
             outcome.detail = f"kit:{summary.status}"
@@ -531,7 +580,6 @@ class BuiltinEngine:
         git = self._git
         artifacts = req.run_dir / "implement"
         artifacts.mkdir(parents=True, exist_ok=True)
-        checks: list[CheckRecord] = []
         try:
             if req.previous and Path(req.previous.worktree).is_dir():
                 wt = Path(req.previous.worktree)
@@ -548,6 +596,31 @@ class BuiltinEngine:
                 Status.PREFLIGHT_FAILED, f"cannot create the worktree: {exc} {exc.detail}".strip()
             ) from exc
 
+        outcome = EngineOutcome(
+            success=False,
+            detail="",
+            branch=branch,
+            base_commit=base_commit,
+            worktree=str(wt),
+            record=str(artifacts),
+        )
+        try:
+            return self._attempts(req, outcome, wt, artifacts, fresh=fresh)
+        except FactoryError as exc:
+            raise EngineStopped(exc.status, exc.message, outcome) from exc
+        except (HarnessError, ProcessStartError) as exc:
+            raise EngineStopped(
+                Status.WORKER_FAILED, f"implementer could not run: {exc}", outcome
+            ) from exc
+
+    def _attempts(
+        self, req: EngineRequest, outcome: EngineOutcome, wt: Path, artifacts: Path, *, fresh: bool
+    ) -> EngineOutcome:
+        """Attempt, check and retry with feedback, filling in ``outcome`` as evidence arrives."""
+        cfg = req.config
+        git = self._git
+        base_commit = outcome.base_commit
+        checks = outcome.checks
         visit = req.seq
         if fresh:
             checks.append(
@@ -555,7 +628,7 @@ class BuiltinEngine:
                     wt, cfg.test_cmd, "baseline tests", artifacts / f"{visit:02d}-baseline.txt"
                 )
             )
-        feedback = ""
+        feedback = req.notice
         last_detail = "gate_failed"
         summary = ""
         for attempt in range(1, cfg.max_attempts + 1):
@@ -584,6 +657,19 @@ class BuiltinEngine:
             )
             (artifacts / f"{tag}-stderr.txt").write_text(
                 result.stderr, encoding="utf-8", newline="\n"
+            )
+            outcome.invocations.append(
+                make_invocation(
+                    req.harness.usage(result),
+                    seq=visit,
+                    stage=req.stage.name,
+                    worker=req.worker.name,
+                    role=req.worker.role,
+                    harness=req.worker.harness,
+                    asked=req.worker.model,
+                    duration=result.duration,
+                    exit_code=result.exit_code,
+                )
             )
             if result.timed_out:
                 raise FactoryError(
@@ -649,17 +735,11 @@ class BuiltinEngine:
             )
             checks.append(gate)
             if gate.exit_code == 0:
-                return EngineOutcome(
-                    success=True,
-                    detail=f"passed on attempt {attempt}",
-                    summary=summary,
-                    branch=branch,
-                    base_commit=base_commit,
-                    head_commit=head,
-                    worktree=str(wt),
-                    record=str(artifacts),
-                    checks=checks,
-                )
+                outcome.success = True
+                outcome.detail = f"passed on attempt {attempt}"
+                outcome.summary = summary
+                outcome.head_commit = head
+                return outcome
             last_detail = "gate_failed"
             log = (artifacts / f"{tag}-gate.txt").read_text(encoding="utf-8", errors="replace")
             feedback = (
@@ -667,13 +747,6 @@ class BuiltinEngine:
                 f"Command `{cfg.test_cmd}` exited {gate.exit_code}. Last output:\n"
                 + contract.untrusted("test-output", contract.tail_bytes(log, FEEDBACK_BYTES))
             )
-        return EngineOutcome(
-            success=False,
-            detail=f"{last_detail} after {cfg.max_attempts} attempts",
-            summary=summary,
-            branch=branch,
-            base_commit=base_commit,
-            worktree=str(wt),
-            record=str(artifacts),
-            checks=checks,
-        )
+        outcome.detail = f"{last_detail} after {cfg.max_attempts} attempts"
+        outcome.summary = summary
+        return outcome

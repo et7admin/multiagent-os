@@ -66,6 +66,7 @@ A run that reaches a human gate exits with code 10 and waits. Answer it with:
 factory status                            # list runs
 factory status RUN_ID                     # one run, including the question it is waiting on
 factory resume RUN_ID --answer "Approved. Keep it opt-in."
+factory retry RUN_ID                      # if a step failed: run only that step again
 ```
 
 Nothing is pushed until you pass `--publish`. With `--publish`, the factory pushes the branch `factory/<run-id>` and opens a **draft** PR carrying your label. A human reviews and merges it. A run branches from your local base branch, so publishing is refused while that branch has commits that `origin` does not: they would otherwise land in the pull request without a review.
@@ -84,13 +85,14 @@ factory run --issue 42 --post --publish   # --post comments gate questions on th
 | Command | What it does |
 |---|---|
 | `factory init [--path DIR] [--example single-repo\|issue-to-pr]` | Write an example factory. Never overwrites. |
-| `factory doctor [--json] [--offline]` | Validate config and check tools, sign-in, repo state, gh repo and label. `--offline` skips every check that contacts an account. |
+| `factory doctor [--json] [--offline \| --live]` | Validate config and check tools, sign-in, repo state, gh repo and label. `--offline` skips every check that contacts an account. `--live` also asks each agent to repeat a code word, which uses some tokens. |
 | `factory intake [--limit N] [--json]` | List open issues with the label and no factory run. |
 | `factory run (--issue N \| --request TEXT) [--publish] [--post] [--json] [--dry-run]` | Run one work item. |
-| `factory resume RUN_ID --answer TEXT [--publish] [--post] [--json]` | Continue a run waiting at a gate, or retry a failed publish. |
+| `factory resume RUN_ID (--answer TEXT \| --accept-recommended) [--publish] [--post] [--json]` | Continue a run waiting at a gate, or retry a failed publish. `--accept-recommended` takes the recommended answer to every question. |
+| `factory retry RUN_ID [--publish] [--post] [--json]` | Run the step that failed again, keeping the steps before it. |
 | `factory status [RUN_ID] [--json]` | List runs or show one. |
 | `factory score RUN_ID [--json]` | Run the sampled scorers against a run. |
-| `factory report [--json]` | Pass rate per scorer, statuses per stage, mean durations. |
+| `factory report [--json]` | Pass rate per scorer, statuses per stage, mean durations, tokens per agent. |
 
 With `--json`, the last line printed to stdout by `run` and `resume` is `{"run_id", "status", "exit_code", "record_path"}`. `--dry-run` reports status `dry_run` with `null` ids.
 

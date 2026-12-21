@@ -148,20 +148,24 @@ class FactoryConfig:
 
     def used_harnesses(self) -> set[str]:
         """Every harness a run of this blueprint can invoke (including the foreman's)."""
+        return {worker.harness for worker in self.used_workers()}
+
+    def used_workers(self) -> list[Worker]:
+        """Every worker a run of this blueprint can invoke, by name."""
         reach = self.blueprint.reachable()
-        used: set[str] = set()
+        used: dict[str, Worker] = {}
         for name, stage in self.blueprint.stages.items():
             worker = self.stage_worker(stage)
             if worker is not None and name in reach:
-                used.add(worker.harness)
+                used[worker.name] = worker
         foreman = self.workers.get(self.foreman)
         if foreman is not None and any(
             s.gate is not None and not s.gate.final
             for n, s in self.blueprint.stages.items()
             if n in reach
         ):
-            used.add(foreman.harness)
-        return used
+            used[foreman.name] = foreman
+        return [used[name] for name in sorted(used)]
 
 
 def _worker_of(workers: Mapping[str, Worker], stage: Stage) -> Worker | None:

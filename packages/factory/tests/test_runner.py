@@ -8,6 +8,7 @@ import pytest
 from multiagent_factory.engine import EngineOutcome
 from multiagent_factory.github import Issue
 from multiagent_factory.proc import ProcResult
+from multiagent_factory.records import Question
 from multiagent_factory.runner import RunOptions, WorkRequest
 from multiagent_factory.statuses import Status, exit_code_for
 from tests.fakes import FakeEngine, FakeGitHub, passing_outcome, stage_json
@@ -320,7 +321,8 @@ def test_gate_pauses_and_persists_state(factory_dir: Path, repo: Path) -> None:
         "spec-review",
     )
     assert (
-        state.pause.questions == ["Should X be opt-in?"] and "drafted a spec" in state.pause.summary
+        state.pause.questions == [Question("Should X be opt-in?")]
+        and "drafted a spec" in state.pause.summary
     )
     assert state.current_stage == "spec"
     assert rig.gh.calls == []  # nothing is posted without --post

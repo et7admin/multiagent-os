@@ -12,7 +12,7 @@ import shutil
 import time
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from multiagent_factory import contract
@@ -28,7 +28,9 @@ from multiagent_factory.doctor import (
 )
 from multiagent_factory.engine import (
     Engine,
+    EngineOutcome,
     EngineRequest,
+    EngineStopped,
     Git,
     GitError,
     PreviousWork,
@@ -46,7 +48,9 @@ from multiagent_factory.proc import ProcessStartError, ProcRunner, run_process
 from multiagent_factory.records import (
     Answer,
     Clock,
+    Invocation,
     Pause,
+    Question,
     RunIdFactory,
     RunState,
     RunStore,
@@ -62,10 +66,20 @@ from multiagent_factory.statuses import (
     Status,
     exit_code_for,
 )
+from multiagent_factory.usage import (
+    describe_model,
+    describe_tokens,
+    make_invocation,
+    wrong_model,
+)
 
 Log = Callable[[str], None]
 MAX_COMMENT_CHARS = 60_000
 MAX_OUTPUT_IN_COMMENT = 12_000
+
+#: Failures of one stage's agent or test gate. Everything before that stage is still good, so
+#: `factory retry` may run it again. Gates and failed publishes go through `factory resume`.
+RETRYABLE = frozenset({Status.WORKER_FAILED, Status.WORKER_OUTPUT_INVALID, Status.IMPLEMENT_FAILED})
 
 
 @dataclass(frozen=True)
@@ -93,6 +107,7 @@ class RunOutcome:
     exit_code: int
     record_path: Path | None
     message: str
+    questions: list[Question] = field(default_factory=list)
 
 
 def _noop(_: str) -> None:
@@ -246,40 +261,81 @@ class Runner:
         self.log(f"run {state.run_id} started")
         return self._drive(state, options)
 
-    def resume(self, run_id: str, answer: str, options: RunOptions) -> RunOutcome:
-        """Continue a run that is waiting at a gate (or retry a failed publish)."""
+    def _refused(self, run_id: str | None, status: Status, message: str) -> RunOutcome:
+        """An outcome for a request that left the run exactly as it was."""
+        record = self.store.run_dir(run_id) if run_id is not None else None
+        return RunOutcome(run_id, status, exit_code_for(status), record, message)
+
+    def _recheck(self, state: RunState, options: RunOptions) -> None:
+        """Preflight for a run that already did some work, before anything in it changes."""
+        self.preflight(
+            WorkRequest(issue=state.work_item.number),
+            options,
+            existing_issue=state.work_item.kind == "issue",
+        )
+        builders = {c.harness for c in state.invocations if c.role == "implement"}
+        for worker in self.config.used_workers():
+            if worker.role == "review" and worker.harness in builders:
+                raise FactoryError(
+                    Status.PREFLIGHT_FAILED,
+                    f"cross-family: '{worker.harness}' wrote code in this run, so the reviewer "
+                    f"'{worker.name}' cannot use it; put the reviewer back or start a new run",
+                )
+
+    def retry(self, run_id: str, options: RunOptions) -> RunOutcome:
+        """Run the stage that failed again, keeping every stage that finished before it."""
         try:
             state = self.store.load(run_id)
         except (FileNotFoundError, ValueError) as exc:
-            return RunOutcome(
-                None,
-                Status.PREFLIGHT_FAILED,
-                exit_code_for(Status.PREFLIGHT_FAILED),
-                None,
-                str(exc),
+            return self._refused(None, Status.PREFLIGHT_FAILED, str(exc))
+        if state.status not in {s.value for s in RETRYABLE}:
+            hint = (
+                "; it is waiting for an answer, so use 'factory resume'"
+                if state.pause is not None
+                else ""
             )
-        record = self.store.run_dir(run_id)
-        resumable = state.pause is not None and state.status in (
-            Status.WAITING_ON_HUMAN.value,
-            Status.PUBLISH_FAILED.value,
-        )
-        if not resumable or state.pause is None:
-            msg = f"run {run_id} has status {state.status!r} and cannot be resumed"
-            return RunOutcome(
-                run_id, Status.PREFLIGHT_FAILED, exit_code_for(Status.PREFLIGHT_FAILED), record, msg
+            return self._refused(
+                run_id,
+                Status.PREFLIGHT_FAILED,
+                f"run {run_id} has status {state.status!r}, which is not a failed step that can "
+                f"be retried{hint}",
+            )
+        stage = state.current_stage
+        if stage not in self.config.blueprint.stages:
+            return self._refused(
+                run_id, Status.PREFLIGHT_FAILED, f"stage {stage!r} is no longer in the blueprint"
+            )
+        pause = state.pause
+        if pause is not None and not _answered(state, pause):
+            return self._refused(
+                run_id,
+                Status.PREFLIGHT_FAILED,
+                f"gate {pause.gate!r} has no recorded answer; use 'factory resume'",
             )
         try:
-            self.preflight(
-                WorkRequest(issue=state.work_item.number),
-                options,
-                existing_issue=state.work_item.kind == "issue",
-            )
+            self._recheck(state, options)
         except FactoryError as exc:
-            return RunOutcome(run_id, exc.status, exit_code_for(exc.status), record, exc.message)
-        pause = state.pause
-        state.answers.append(
-            Answer(stage=pause.stage, gate=pause.gate, text=answer, at=iso(self.clock()))
-        )
+            return self._refused(run_id, exc.status, exc.message)
+        failed_as = state.status
+        state.retry_note = state.message
+        self._reopen(state, options)
+        self.store.append_event(run_id, "retried", stage=stage, failed_as=failed_as)
+        self.log(f"run {run_id} retries {stage}")
+        try:
+            if pause is not None:  # the answer is known; only the routing after it failed
+                self._route_after_gate(state, pause)
+                state.pause = None
+                state.retry_note = ""
+            else:  # undo the failed visit so the retry is not counted twice
+                state.visits[stage] = max(0, state.visits.get(stage, 1) - 1)
+            self.store.save(state)
+        except FactoryError as exc:
+            return self._finish(state, exc.status, exc.message)
+        except Exception as exc:
+            return self._internal_error(state, exc)
+        return self._drive(state, options)
+
+    def _reopen(self, state: RunState, options: RunOptions) -> None:
         state.status = Status.RUNNING.value
         state.exit_code = None
         state.finished_at = None
@@ -287,6 +343,42 @@ class Runner:
         state.publish = options.publish
         state.post = options.post
         self.store.save(state)
+
+    def resume(self, run_id: str, answer: str | None, options: RunOptions) -> RunOutcome:
+        """Continue a run that is waiting at a gate (or retry a failed publish).
+
+        ``answer`` None accepts the recommended answer to every question at the gate.
+        """
+        try:
+            state = self.store.load(run_id)
+        except (FileNotFoundError, ValueError) as exc:
+            return self._refused(None, Status.PREFLIGHT_FAILED, str(exc))
+        resumable = state.pause is not None and state.status in (
+            Status.WAITING_ON_HUMAN.value,
+            Status.PUBLISH_FAILED.value,
+        )
+        if not resumable or state.pause is None:
+            hint = (
+                f"; 'factory retry {run_id}' runs the failed step again"
+                if state.status in {s.value for s in RETRYABLE}
+                else ""
+            )
+            return self._refused(
+                run_id,
+                Status.PREFLIGHT_FAILED,
+                f"run {run_id} has status {state.status!r} and cannot be resumed{hint}",
+            )
+        pause = state.pause
+        try:
+            if answer is None:
+                answer = _accept_recommended(pause)
+            self._recheck(state, options)
+        except FactoryError as exc:
+            return self._refused(run_id, exc.status, exc.message)
+        state.answers.append(
+            Answer(stage=pause.stage, gate=pause.gate, text=answer, at=iso(self.clock()))
+        )
+        self._reopen(state, options)
         self.store.append_event(run_id, "resumed", stage=pause.stage, kind=pause.kind)
         self.log(f"run {run_id} resumed at {pause.stage}")
         try:
@@ -331,8 +423,14 @@ class Runner:
         self.store.save(state)
         self.store.append_event(state.run_id, "run_finished", status=status.value, message=message)
         self.log(f"run {state.run_id}: {status.value} - {message}")
+        waiting = state.pause if status is Status.WAITING_ON_HUMAN else None
         return RunOutcome(
-            state.run_id, status, exit_code_for(status), self.store.run_dir(state.run_id), message
+            state.run_id,
+            status,
+            exit_code_for(status),
+            self.store.run_dir(state.run_id),
+            message,
+            list(waiting.questions) if waiting is not None else [],
         )
 
     def _loop(self, state: RunState, options: RunOptions) -> tuple[Status, str]:
@@ -369,6 +467,7 @@ class Runner:
                     message=exc.message[:500],
                 )
                 raise
+            state.retry_note = ""
             duration = round(time.monotonic() - started, 3)
             if step.pause is not None:
                 state.pause = step.pause
@@ -491,11 +590,28 @@ class Runner:
             ) from exc
         (folder / "stdout.txt").write_text(result.stdout, encoding="utf-8", newline="\n")
         (folder / "stderr.txt").write_text(result.stderr, encoding="utf-8", newline="\n")
+        call = make_invocation(
+            harness.usage(result),
+            seq=state.seq,
+            stage=stage.name + suffix,
+            worker=worker.name,
+            role=worker.role,
+            harness=worker.harness,
+            asked=worker.model,
+            duration=result.duration,
+            exit_code=result.exit_code,
+        )
+        self._record_calls(state, [call])
         meta = _json(
             {
                 "worker": worker.name,
                 "harness": worker.harness,
                 "model": worker.model,
+                "model_reported": call.model_reported,
+                "input_tokens": call.input_tokens,
+                "cached_input_tokens": call.cached_input_tokens,
+                "output_tokens": call.output_tokens,
+                "total_tokens": call.total_tokens,
                 "exit_code": result.exit_code,
                 "duration": round(result.duration, 3),
                 "timed_out": result.timed_out,
@@ -529,13 +645,28 @@ class Runner:
                     "route": parsed.route,
                     "summary": parsed.summary,
                     "outputs": parsed.outputs,
-                    "questions": parsed.questions,
+                    "questions": [asdict(q) for q in parsed.questions],
                 }
             ),
             encoding="utf-8",
             newline="\n",
         )
         return parsed
+
+    def _record_calls(self, state: RunState, calls: list[Invocation]) -> None:
+        """Keep each agent call, and say so at once when a CLI ran another model."""
+        state.invocations.extend(calls)
+        for call in calls:
+            if wrong_model(call):
+                self.log(f"warning: {call.harness} in {call.stage} ran {describe_model(call)}")
+                self.store.append_event(
+                    state.run_id,
+                    "model_mismatch",
+                    stage=call.stage,
+                    harness=call.harness,
+                    asked=call.model_asked,
+                    reported=call.model_reported,
+                )
 
     def _check_route(self, stage: Stage, route: str, *, gated: bool) -> None:
         if gated and route == "":
@@ -567,7 +698,14 @@ class Runner:
             prior=state.stage_log,
             answers=state.answers,
             diff=diff,
-            extra=contract.render_checks(state.checks, self._last_check_output(state)),
+            extra="\n\n".join(
+                part
+                for part in (
+                    contract.render_checks(state.checks, self._last_check_output(state)),
+                    contract.render_retry(state.retry_note, same_tree=False),
+                )
+                if part
+            ),
         )
         parsed = self._invoke(state, stage, worker, prompt)
         gate = stage.gate
@@ -669,21 +807,16 @@ class Runner:
             answers=list(state.answers),
             goal=self._compose_goal(state),
             previous=previous,
+            notice=self._retry_notice(state) if previous is not None else "",
         )
         try:
             outcome = self.engine.implement(request)
+        except EngineStopped as exc:
+            self._absorb(state, exc.outcome)
+            raise
         except (HarnessError, ProcessStartError) as exc:
             raise FactoryError(Status.WORKER_FAILED, f"implementer could not run: {exc}") from exc
-        state.checks.extend(outcome.checks)
-        state.review_notes.extend(outcome.review_notes)
-        state.not_verified.extend(outcome.not_verified)
-        if outcome.branch:
-            state.branch = outcome.branch
-            state.base_commit = outcome.base_commit or state.base_commit
-            state.head_commit = outcome.head_commit or state.head_commit
-            state.worktree = outcome.worktree or state.worktree
-        state.engine_record = outcome.record or state.engine_record
-        self.store.save(state)
+        self._absorb(state, outcome)
         if not outcome.success:
             raise FactoryError(
                 Status.IMPLEMENT_FAILED,
@@ -711,6 +844,28 @@ class Runner:
         )
         self.store.save(state)
         return _Step(route=route)
+
+    def _absorb(self, state: RunState, outcome: EngineOutcome) -> None:
+        """Keep the branch, checks and notes of an implement visit, finished or not."""
+        state.checks.extend(outcome.checks)
+        state.review_notes.extend(outcome.review_notes)
+        state.not_verified.extend(outcome.not_verified)
+        self._record_calls(state, outcome.invocations)
+        if outcome.branch:
+            state.branch = outcome.branch
+            state.base_commit = outcome.base_commit or state.base_commit
+            state.head_commit = outcome.head_commit or state.head_commit
+            state.worktree = outcome.worktree or state.worktree
+        state.engine_record = outcome.record or state.engine_record
+        self.store.save(state)
+
+    def _retry_notice(self, state: RunState) -> str:
+        """What a retried implementer needs to know: why the last try ended, and its checks."""
+        note = contract.render_retry(state.retry_note, same_tree=True)
+        if not note:
+            return ""
+        checks = contract.render_checks(state.checks, self._last_check_output(state))
+        return f"{note}\n\n{checks}".strip()
 
     # ------------------------------------------------------------------ pull request
 
@@ -849,7 +1004,7 @@ class _Step:
     pause: Pause | None = None
     final: bool = False
     summary: str = ""
-    questions: list[str] = field(default_factory=list)
+    questions: list[Question] = field(default_factory=list)
 
 
 def _json(data: object) -> str:
@@ -867,7 +1022,26 @@ def _item_from_issue(issue: Issue) -> WorkItem:
     )
 
 
-def _gate_pause(stage: Stage, summary: str, questions: list[str] | None) -> Pause:
+def _answered(state: RunState, pause: Pause) -> bool:
+    """True when the newest human answer belongs to this gate."""
+    last = state.answers[-1] if state.answers else None
+    return (
+        pause.kind == "gate"
+        and last is not None
+        and (last.stage, last.gate) == (pause.stage, pause.gate)
+    )
+
+
+def _accept_recommended(pause: Pause) -> str:
+    if pause.kind != "gate":
+        raise FactoryError(Status.PREFLIGHT_FAILED, "this run is not waiting on questions")
+    try:
+        return contract.recommended_answer(pause.questions)
+    except ValueError as exc:
+        raise FactoryError(Status.PREFLIGHT_FAILED, f"{exc}; use --answer") from exc
+
+
+def _gate_pause(stage: Stage, summary: str, questions: list[Question] | None) -> Pause:
     gate = stage.gate
     assert gate is not None  # callers only build gate pauses for gated stages
     return Pause("gate", stage.name, gate.name, gate.prompt, summary, list(questions or []))
@@ -898,9 +1072,14 @@ def _gate_comment(state: RunState, pause: Pause, *, resumable: bool = True) -> s
                 "</details>",
             ]
     if pause.questions:
-        lines += ["", "Questions:"] + [f"- {q}" for q in pause.questions]
+        lines += ["", "Questions:", "", *contract.render_questions(pause.questions)]
     if pause.kind == "gate" and resumable:
         lines += ["", f'To continue, run: `factory resume {state.run_id} --answer "..."`']
+        if pause.questions and all(q.recommendation for q in pause.questions):
+            lines.append(
+                "To take every recommendation: "
+                f"`factory resume {state.run_id} --accept-recommended`"
+            )
     return contract.clip("\n".join(lines), MAX_COMMENT_CHARS)
 
 
@@ -923,6 +1102,14 @@ def build_pr_body(state: RunState, config: FactoryConfig) -> str:
         lines += [f"| {c.name} | `{c.command}` | {c.exit_code} |" for c in state.checks]
     else:
         lines.append("No checks were recorded.")
+    if state.invocations:
+        lines += ["", "## Agents that ran", ""]
+        lines += ["| Stage | Agent | Model | Tokens |", "|---|---|---|---|"]
+        lines += [
+            f"| {c.stage} | {c.harness} | {describe_model(c)} | {describe_tokens(c.total_tokens)} |"
+            for c in state.invocations
+        ]
+        lines += ["", "Tokens leave out cached input."]
     lines += ["", "## Review verdict", ""]
     if state.review_notes:
         lines += [f"- {note}" for note in state.review_notes]
@@ -930,6 +1117,11 @@ def build_pr_body(state: RunState, config: FactoryConfig) -> str:
         lines.append("No independent review result is recorded for this branch.")
     lines += ["", "## Not verified", ""]
     unverified = list(state.not_verified)
+    unverified += [
+        f"{c.harness} in stage '{c.stage}' ran {describe_model(c)}."
+        for c in state.invocations
+        if wrong_model(c)
+    ]
     failing = [c for c in state.checks if c.exit_code != 0 and "baseline" not in c.name]
     if failing:
         unverified.append(

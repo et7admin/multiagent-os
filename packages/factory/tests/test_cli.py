@@ -449,7 +449,7 @@ def test_status_lists_and_shows_runs(
     assert "cli-1\twaiting_on_human\tspec\tneeds spec" in capsys.readouterr().out
     assert run_cli(rig, "status", "cli-1") == 0
     detail = capsys.readouterr().out
-    assert "run cli-1: waiting_on_human (exit 10)" in detail and "question: Which?" in detail
+    assert "run cli-1: waiting_on_human (exit 10)" in detail and "1. Which?" in detail
     assert run_cli(rig, "status", "cli-1", "--json") == 0
     assert json.loads(capsys.readouterr().out)["pause"]["gate"] == "spec-review"
     assert run_cli(rig, "status", "ghost") == 30
