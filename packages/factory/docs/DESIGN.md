@@ -163,7 +163,7 @@ Interface: `invoke(prompt: str, *, cwd: Path, timeout: int, schema: dict | None,
 |---|---|
 | `claude` | `claude -p --output-format json --json-schema <schema> --permission-mode acceptEdits --no-session-persistence [--model M]`. Read-only stages (anything other than implement) add `--tools "Read,Glob,Grep"`. Parse the JSON envelope's `structured_output` (falling back to `result`); `is_error: true` means `worker_failed`. |
 | `codex` | `codex exec - --sandbox read-only --ephemeral --output-schema <file> [-m M]` for read-only stages. Use `--sandbox workspace-write` only for the builtin implement engine. Take the final message from stdout. |
-| `agy` | `agy -p` with the prompt on stdin. Parse the last JSON object in stdout. |
+| `agy` | `agy --input-format text --output-format json --json-schema <schema>` with the prompt on stdin. Never `-p`: it makes `agy` ignore stdin. Parse the envelope: `structured_output`, else JSON in `response`. |
 
 Harness lookup uses `shutil.which`, and a missing binary is `preflight_failed`. Kill the whole process tree on timeout: on Windows, start the process with `CREATE_NEW_PROCESS_GROUP` and run `taskkill /T /F`. Tests use a `FakeHarness` that returns scripted outputs; production code never imports it.
 
@@ -240,7 +240,7 @@ Where the real CLIs, or building the thing, showed that this document needed adj
 ### Harnesses
 
 9. **`invoke` gains `writable`.** `invoke(prompt, *, cwd, timeout, schema, model, writable=False)`. `writable=True` is used only by the builtin implement engine (`codex --sandbox workspace-write`, `claude` without the `--tools` limit, `agy --mode accept-edits`). Harnesses also expose `locate`, `auth_status` and `extract` (turn a finished invocation into the JSON object).
-10. **`agy`.** `agy --help` shows no read-only mode, so read-only stages for `agy` rest on the prompt, not on the CLI. The adapter passes no schema to `agy` (the design does not ask for one) and parses the last JSON object in stdout.
+10. **`agy`.** `agy --help` shows no read-only mode, so read-only stages for `agy` rest on the prompt, not on the CLI. The adapter passes the JSON schema inline and reads the JSON envelope; a non-`SUCCESS` status or a denied action is `worker_failed`.
 11. **`claude`.** The JSON schema is passed inline (`--json-schema <string>`), as `claude --help` documents; `agy` documents a file option but `claude` does not.
 12. **Sign-in checks.** Preflight and `factory doctor` run `claude auth status` and `codex login status`; `agy` has no status command, so its sign-in is reported as not checked (`WARN`). `factory doctor --offline` skips every check that contacts an account.
 
@@ -262,6 +262,6 @@ Where the real CLIs, or building the thing, showed that this document needed adj
 
 - No real `claude`, `codex`, `agy`, `gh` or `multiagent-kit` invocation was made while building v0.1 (only `--help` and `--version`). Flags were taken from those outputs and from the kit's usage guide.
 - `codex exec --output-schema` may apply stricter schema rules than documented; the stage-result schema was shaped to be strict-compatible, but this was not run.
-- `agy -p` reading the prompt from stdin follows this design and the kit's usage guide; it was not run.
+- The first real run (2026-12-21) showed that `agy -p` ignores stdin. The adapter now uses `--input-format text`, checked against `agy` 1.6.1.
 - On Windows, `codex` resolves to a `.CMD` shim. Arguments pass through `cmd.exe`; the codex argument list contains no shell metacharacters and the prompt goes on stdin, but a path with unusual characters has not been tried.
 - The suite was run on Python 3.14 on Windows. 3.12, 3.13 and Linux are exercised by CI, not locally.

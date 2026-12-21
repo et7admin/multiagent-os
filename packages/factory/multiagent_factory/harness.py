@@ -217,14 +217,22 @@ class CodexHarness(_BaseHarness):
 
 
 class AgyHarness(_BaseHarness):
-    """``agy -p`` reading the prompt from stdin."""
+    """``agy`` in text-input, JSON-output mode, reading the prompt from stdin.
+
+    ``-p`` is deliberately absent: it takes the prompt as its own value, and in that mode
+    ``agy`` ignores stdin, so a piped prompt would be dropped.
+    """
 
     name = "agy"
     binary = "agy"
 
-    def build_argv(self, exe: str, *, model: str | None, writable: bool) -> list[str]:
+    def build_argv(
+        self, exe: str, *, schema: dict[str, object] | None, model: str | None, writable: bool
+    ) -> list[str]:
         """The exact argv used for an invocation (exposed for tests)."""
-        argv = [exe, "-p"]
+        argv = [exe, "--input-format", "text", "--output-format", "json"]
+        if schema is not None:
+            argv += ["--json-schema", _compact(schema)]
         if model:
             argv += ["--model", model]
         if writable:
@@ -241,8 +249,30 @@ class AgyHarness(_BaseHarness):
         model: str | None,
         writable: bool = False,
     ) -> HarnessResult:
-        argv = self.build_argv(self._exe(), model=model, writable=writable)
+        argv = self.build_argv(self._exe(), schema=schema, model=model, writable=writable)
         return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout)
+
+    def extract(self, result: HarnessResult) -> dict[str, object]:
+        try:
+            envelope = json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            raise OutputInvalid(f"agy output is not a JSON envelope: {exc}") from exc
+        if not isinstance(envelope, dict):
+            raise OutputInvalid("agy output envelope is not a JSON object")
+        if envelope.get("status") != "SUCCESS":
+            detail = envelope.get("error") or "no detail"
+            raise HarnessError(f"agy reported status {envelope.get('status')!r}: {detail}")
+        if envelope.get("denied_actions"):
+            raise HarnessError(f"agy was denied an action: {envelope['denied_actions']}")
+        structured = envelope.get("structured_output")
+        if isinstance(structured, dict):
+            return structured
+        text = envelope.get("response")
+        if isinstance(text, str):
+            data = last_json_object(text)
+            if data is not None:
+                return data
+        raise OutputInvalid("agy envelope has no structured_output and no JSON in 'response'")
 
 
 _HARNESS_CLASSES: Mapping[str, type[ClaudeHarness] | type[CodexHarness] | type[AgyHarness]] = {

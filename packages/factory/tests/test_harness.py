@@ -119,11 +119,43 @@ def test_agy_argv_and_extract(tmp_path: Path) -> None:
     harness = AgyHarness(runner=runner, which=which_for("agy"))
     harness.invoke("p", cwd=tmp_path, timeout=5, schema=SCHEMA, model="gem")
     harness.invoke("p", cwd=tmp_path, timeout=5, schema=None, model=None, writable=True)
-    assert runner.calls[0]["argv"] == ["/bin/agy", "-p", "--model", "gem"]
-    assert runner.calls[1]["argv"] == ["/bin/agy", "-p", "--mode", "accept-edits"]
-    assert harness.extract(result('chatter {"route": "z"}')) == {"route": "z"}
+    base = ["/bin/agy", "--input-format", "text", "--output-format", "json"]
+    schema = json.dumps(SCHEMA, separators=(",", ":"))
+    assert runner.calls[0]["argv"] == [*base, "--json-schema", schema, "--model", "gem"]
+    assert runner.calls[1]["argv"] == [*base, "--mode", "accept-edits"]
+    for call in runner.calls:
+        # agy 1.6.1: -p takes the prompt as its value and makes agy ignore stdin.
+        assert not {"-p", "--print", "--prompt"} & set(call["argv"])
+        assert call["input"] == "p"
+
+
+def agy_envelope(**fields: object) -> ProcResult:
+    return result(json.dumps({"conversation_id": "c", "status": "SUCCESS", **fields}))
+
+
+def test_agy_extract_reads_the_envelope() -> None:
+    harness = AgyHarness(which=which_for("agy"))
+    structured = agy_envelope(response='{"route": "text"}\n', structured_output={"route": "z"})
+    assert harness.extract(structured) == {"route": "z"}
+    assert harness.extract(agy_envelope(response='chatter {"route": "q"}')) == {"route": "q"}
+
+
+@pytest.mark.parametrize("stdout", ["nothing", "[1]", '{"status": "SUCCESS", "response": "no"}'])
+def test_agy_extract_rejects_unusable_output(stdout: str) -> None:
     with pytest.raises(OutputInvalid):
-        harness.extract(result("nothing"))
+        AgyHarness(which=which_for("agy")).extract(result(stdout))
+
+
+def test_agy_extract_reports_errors_and_denials() -> None:
+    harness = AgyHarness(which=which_for("agy"))
+    # The error envelope must not be mistaken for a worker answer.
+    with pytest.raises(HarnessError, match="quota"):
+        harness.extract(result('{"status": "ERROR", "response": "", "error": "quota"}'))
+    with pytest.raises(HarnessError, match="status None"):
+        harness.extract(result('{"route": "z"}'))
+    denied = agy_envelope(structured_output={"route": "z"}, denied_actions=[{"tool": "shell"}])
+    with pytest.raises(HarnessError, match="denied"):
+        harness.extract(denied)
 
 
 def test_missing_binary_is_a_harness_error(tmp_path: Path) -> None:
