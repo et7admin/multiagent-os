@@ -105,12 +105,17 @@ class _BaseHarness:
     def auth_status(self) -> tuple[bool, str] | None:
         return None
 
-    def _status_command(self, argv_tail: list[str]) -> tuple[bool, str]:
+    def _status_command(self, argv_tail: list[str], login: str) -> tuple[bool, str]:
+        """Run a sign-in status command; ``login`` is the command that fixes a failure."""
         exe = self._exe()
         result = self._runner([exe, *argv_tail], timeout=60)
-        text = (result.stdout or result.stderr).strip().splitlines()
-        detail = text[0] if text else f"exit {result.exit_code}"
-        return result.exit_code == 0 and not result.timed_out, detail
+        signed_in = result.exit_code == 0 and not result.timed_out
+        text = (result.stdout or result.stderr).strip()
+        if text.startswith("{"):  # a JSON status can hold account details: do not repeat it
+            detail = "signed in" if signed_in else f"exit {result.exit_code}"
+        else:
+            detail = text.splitlines()[0] if text else f"exit {result.exit_code}"
+        return signed_in, detail if signed_in else f"{detail}; run '{login}' in a terminal"
 
     def extract(self, result: HarnessResult) -> dict[str, object]:
         data = last_json_object(result.stdout)
@@ -126,7 +131,7 @@ class ClaudeHarness(_BaseHarness):
     binary = "claude"
 
     def auth_status(self) -> tuple[bool, str] | None:
-        return self._status_command(["auth", "status"])
+        return self._status_command(["auth", "status"], "claude auth login")
 
     def build_argv(
         self, exe: str, *, schema: dict[str, object] | None, model: str | None, writable: bool
@@ -182,7 +187,7 @@ class CodexHarness(_BaseHarness):
     binary = "codex"
 
     def auth_status(self) -> tuple[bool, str] | None:
-        return self._status_command(["login", "status"])
+        return self._status_command(["login", "status"], "codex login")
 
     def build_argv(
         self, exe: str, *, schema_file: Path | None, model: str | None, writable: bool

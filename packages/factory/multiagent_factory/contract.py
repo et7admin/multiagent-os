@@ -11,10 +11,11 @@ from importlib import resources
 from multiagent_factory.blueprint import Route, Stage
 from multiagent_factory.config import Scorer, Skill, Worker
 from multiagent_factory.harness import OutputInvalid
-from multiagent_factory.records import Answer, StageEntry, WorkItem
+from multiagent_factory.records import Answer, CheckRecord, StageEntry, WorkItem
 
 MAX_BLOCK_CHARS = 20_000
 MAX_DIFF_CHARS = 120_000
+MAX_CHECK_OUTPUT_BYTES = 4_000
 
 CONTRACT_TEXT = """\
 Return ONLY one JSON object, with no prose and no code fences around it:
@@ -136,6 +137,23 @@ def render_prior(entries: Sequence[StageEntry]) -> str:
             lines += [f"- {q}" for q in entry.questions]
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
+
+
+def render_checks(checks: Sequence[CheckRecord], last_output: str = "") -> str:
+    """Checks the factory ran itself, oldest first, with the output of the last one."""
+    if not checks:
+        return ""
+    lines = [
+        "# Checks the factory ran",
+        "The factory ran these commands itself and recorded the exit codes (0 means passed), "
+        "oldest first. They are evidence. A worker saying it could not run a command in its own "
+        "sandbox does not change them.",
+        *(f"- {c.name}: `{c.command}` -> exit code {c.exit_code}" for c in checks),
+    ]
+    if last_output.strip():
+        output = tail_bytes(last_output.strip(), MAX_CHECK_OUTPUT_BYTES)
+        lines += [f"Output of '{checks[-1].name}':", untrusted("check-output", output)]
+    return "\n".join(lines)
 
 
 def render_answers(answers: Sequence[Answer]) -> str:

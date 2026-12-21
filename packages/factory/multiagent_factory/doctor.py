@@ -8,16 +8,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiagent_factory.config import FactoryConfig, load_config
-from multiagent_factory.engine import KIT_BINARY, Git
+from multiagent_factory.engine import KIT_BINARY, Git, GitError
 from multiagent_factory.github import GitHubClient, GitHubError
 from multiagent_factory.harness import Harness, HarnessError, HarnessFactory
-from multiagent_factory.proc import split_command
+from multiagent_factory.proc import ProcessStartError, ProcRunner, run_process, split_command
 from multiagent_factory.statuses import ConfigError, Status, exit_code_for
 
 PASS = "PASS"
 WARN = "WARN"
 FAIL = "FAIL"
 PLACEHOLDER_REPO = "owner/name"
+BASE_PUSHED = "base branch pushed"
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ def environment_checks(
     github: GitHubClient | None,
     git: Git,
     which: Callable[[str], str | None] = shutil.which,
+    runner: ProcRunner = run_process,
     need_repo: bool = True,
     need_github: bool = False,
     need_remote: bool = False,
@@ -56,7 +58,7 @@ def environment_checks(
     if need_repo:
         checks += _repo_checks(config, git, need_remote, remote_severity)
     checks += _harness_checks(config, harnesses, which, check_remote)
-    checks += _engine_checks(config, which)
+    checks += _engine_checks(config, which, runner)
     if need_github:
         checks += _github_checks(config, github, check_remote)
     elif github is not None and config.github == PLACEHOLDER_REPO:
@@ -81,6 +83,7 @@ def _repo_checks(
     checks.append(Check("repository", PASS, "git repository found"))
     if git.branch_exists(repo, config.base_branch):
         checks.append(Check("base branch", PASS, f"'{config.base_branch}' exists"))
+        checks += _unpushed_checks(config, git)
     else:
         checks.append(Check("base branch", FAIL, f"branch '{config.base_branch}' does not exist"))
     clean, detail = git.is_clean(repo)
@@ -95,6 +98,33 @@ def _repo_checks(
         else:
             checks.append(Check("git remote", remote_severity, "no 'origin' remote to push to"))
     return checks
+
+
+def describe_commits(commits: list[str], limit: int = 5) -> str:
+    """A short, one-line list of commits for messages."""
+    more = f"; and {len(commits) - limit} more" if len(commits) > limit else ""
+    return "; ".join(commits[:limit]) + more
+
+
+def _unpushed_checks(config: FactoryConfig, git: Git) -> list[Check]:
+    """Warn early: publishing refuses a base with commits that origin does not have."""
+    base = config.base_branch
+    try:
+        commits = git.unpushed(config.repo_path, f"refs/heads/{base}", base)
+    except GitError as exc:
+        return [Check(BASE_PUSHED, WARN, f"cannot compare with origin: {exc}")]
+    if commits is None:
+        return []
+    if not commits:
+        return [Check(BASE_PUSHED, PASS, f"no local-only commits on '{base}'")]
+    return [
+        Check(
+            BASE_PUSHED,
+            WARN,
+            f"{len(commits)} commit(s) on '{base}' are not on origin, so a run cannot be "
+            f"published until you push them: {describe_commits(commits)}",
+        )
+    ]
 
 
 def _harness_checks(
@@ -127,7 +157,23 @@ def _harness_checks(
     return checks
 
 
-def _engine_checks(config: FactoryConfig, which: Callable[[str], str | None]) -> list[Check]:
+def _is_store_placeholder(exe: str, runner: ProcRunner) -> bool:
+    """True for the Windows ``python`` alias that only offers to open the Microsoft Store.
+
+    A Python really installed from the Store lives in the same folder, so ask it to run.
+    """
+    path = exe.replace("\\", "/").lower()
+    if "/microsoft/windowsapps/" not in path or not path.rsplit("/", 1)[1].startswith("python"):
+        return False
+    try:
+        return runner([exe, "--version"], timeout=30).exit_code != 0
+    except ProcessStartError:
+        return True
+
+
+def _engine_checks(
+    config: FactoryConfig, which: Callable[[str], str | None], runner: ProcRunner
+) -> list[Check]:
     if config.engine == "kit":
         found = which(KIT_BINARY)
         if found:
@@ -142,6 +188,15 @@ def _engine_checks(config: FactoryConfig, which: Callable[[str], str | None]) ->
     if exe is None:
         return [
             Check("test command", FAIL, f"'{argv[0]}' (from repository.test_cmd) is not on PATH")
+        ]
+    if _is_store_placeholder(exe, runner):
+        return [
+            Check(
+                "test command",
+                FAIL,
+                f"'{argv[0]}' (from repository.test_cmd) is the Microsoft Store placeholder, not a "
+                "real Python; use the 'py' launcher or a full path to python.exe",
+            )
         ]
     return [Check("test command", PASS, f"{argv[0]} resolves")]
 
@@ -194,6 +249,7 @@ def run_doctor(
     github: GitHubClient | None,
     git: Git,
     which: Callable[[str], str | None] = shutil.which,
+    runner: ProcRunner = run_process,
     offline: bool = False,
 ) -> list[Check]:
     """Validate the config, then check the environment it needs."""
@@ -215,6 +271,7 @@ def run_doctor(
         github=github,
         git=git,
         which=which,
+        runner=runner,
         need_repo=True,
         need_github=True,
         need_remote=True,

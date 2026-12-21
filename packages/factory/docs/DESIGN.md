@@ -128,6 +128,7 @@ factory run --issue 42      (or --request "text")
 **Review stage:** a normal worker stage whose worker uses a **different harness family** from the implementer. Config validation enforces this; a violation is `config_invalid: cross-family`. It reviews the diff (`git diff base...branch`, passed on stdin) and returns routes such as `implement` (with findings) or `handoff`.
 
 **PR stage:**
+- Fetch `origin/<base_branch>` and refuse (`publish_failed`, resumable) if the run started from commits that origin does not have.
 - `git push -u origin <branch>`. Never push the base branch, and never force-push.
 - `gh pr create --draft --label <label>`, with a body that holds:
   - the summary;
@@ -260,8 +261,8 @@ Where the real CLIs, or building the thing, showed that this document needed adj
 
 ### Not verified
 
-- No real `claude`, `codex`, `agy`, `gh` or `multiagent-kit` invocation was made while building v0.1 (only `--help` and `--version`). Flags were taken from those outputs and from the kit's usage guide.
-- `codex exec --output-schema` may apply stricter schema rules than documented; the stage-result schema was shaped to be strict-compatible, but this was not run.
+- `codex`, `agy` and `gh` were first used for real on 2026-12-21, on one small issue. No real `claude` worker or `multiagent-kit` run has been made; their flags come from `--help` output and the kit's usage guide.
+- `codex exec --output-schema` may apply stricter schema rules than documented; the stage-result schema was accepted in the first real run.
 - The first real run (2026-12-21) showed that `agy -p` ignores stdin. The adapter now uses `--input-format text`, checked against `agy` 1.6.1.
 - On Windows, `codex` resolves to a `.CMD` shim. Arguments pass through `cmd.exe`; the codex argument list contains no shell metacharacters and the prompt goes on stdin, but a path with unusual characters has not been tried.
 - The suite was run on Python 3.14 on Windows. 3.12, 3.13 and Linux are exercised by CI, not locally.

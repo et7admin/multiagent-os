@@ -272,6 +272,7 @@ def _cmd_doctor(
         github=github,
         git=git,
         which=deps.which,
+        runner=deps.runner,
         offline=args.offline,
     )
     code = doctor_exit_code(checks)

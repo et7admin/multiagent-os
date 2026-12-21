@@ -280,6 +280,10 @@ class FastGitRunner:
             return ProcResult(0, "", "", 0.0)
         if self.fake_push and args[:3] == ["remote", "get-url", "origin"]:
             return ProcResult(0, "file:///fake-origin" + chr(10), "", 0.0)
+        if self.fake_push and args[:1] == ["fetch"]:
+            return ProcResult(0, "", "", 0.0)
+        if self.fake_push and args[-1:] == ["refs/remotes/origin/main"]:  # known and up to date
+            return ProcResult(0, "", "", 0.0)
         if self.fake_push and args[:1] == ["push"]:
             self.pushes.append(args)
             return ProcResult(0, "", "", 0.0)

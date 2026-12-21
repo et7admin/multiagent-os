@@ -111,6 +111,21 @@ class Git:
         result = self.run(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], path)
         return result.exit_code == 0
 
+    def fetch_base(self, path: Path, branch: str) -> None:
+        """Refresh ``origin/<branch>``; raise :class:`GitError` if origin does not have it."""
+        spec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
+        self.out(["fetch", "--quiet", "--no-tags", "origin", spec], path, timeout=300)
+
+    def unpushed(self, path: Path, rev: str, branch: str) -> list[str] | None:
+        """Commits of ``rev`` missing from the last known ``origin/<branch>``, newest first.
+
+        None when ``origin/<branch>`` has never been fetched. Does not contact the remote.
+        """
+        ref = f"refs/remotes/origin/{branch}"
+        if self.run(["rev-parse", "--verify", "--quiet", ref], path).exit_code != 0:
+            return None
+        return self.out(["log", "--format=%h %s", rev, "--not", ref], path).splitlines()
+
     def diff(self, path: Path, base: str, head: str) -> str:
         """``git diff base...head`` (what the head adds on top of the merge base)."""
         return self.out(["diff", "--no-color", "--no-ext-diff", f"{base}...{head}"], path)

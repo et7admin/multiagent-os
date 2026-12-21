@@ -8,9 +8,11 @@ import pytest
 
 from multiagent_factory.cli import Deps, main
 from multiagent_factory.config import load_config
+from multiagent_factory.doctor import environment_checks
 from multiagent_factory.github import Issue
+from multiagent_factory.proc import ProcResult
 from tests.fakes import FakeEngine, FakeGitHub, FastGitRunner, passing_outcome, stage_json
-from tests.helpers import WORK_FILES, write_factory
+from tests.helpers import WORK_FILES, git, write_factory
 from tests.rig import Rig, commit_branch, make_rig
 
 ISSUE = Issue(
@@ -336,6 +338,38 @@ def test_doctor_flags_the_placeholder_repo_and_a_missing_test_command(
     assert run_cli(rig, "doctor", "--offline") == 30
     out = capsys.readouterr().out
     assert "placeholder" in out and "[FAIL] test command" in out
+
+
+def test_doctor_warns_about_unpushed_base_commits(
+    factory_dir: Path, fresh_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig = make_rig(factory_dir, fresh_repo)
+    git(fresh_repo, "update-ref", "refs/remotes/origin/main", "main")
+    assert run_cli(rig, "doctor", "--offline") == 0
+    assert "[PASS] base branch pushed" in capsys.readouterr().out
+    git(fresh_repo, "commit", "-q", "--allow-empty", "-m", "local only")
+    assert run_cli(rig, "doctor", "--offline") == 0
+    out = capsys.readouterr().out
+    assert "[WARN] base branch pushed: 1 commit(s)" in out and "local only" in out
+
+
+@pytest.mark.parametrize(("code", "expected"), [(9009, "FAIL"), (0, "PASS")])
+def test_doctor_spots_the_microsoft_store_python_placeholder(
+    factory_dir: Path, repo: Path, code: int, expected: str
+) -> None:
+    alias = r"C:\Users\x\AppData\Local\Microsoft\WindowsApps\python.EXE"
+    rig = make_rig(factory_dir, repo, test_cmd="python -m pytest -q")
+    checks = environment_checks(
+        rig.config,
+        harnesses=rig.harnesses,
+        github=None,
+        git=rig.runner.git,
+        which=lambda name: alias if name == "python" else f"/bin/{name}",
+        runner=lambda *a, **k: ProcResult(code, "", "", 0.0),
+        need_repo=False,
+    )
+    found = next(c for c in checks if c.name == "test command")
+    assert found.status == expected and ("Microsoft Store" in found.detail) == (code != 0)
 
 
 def test_doctor_requires_the_kit_for_the_kit_engine(

@@ -2,6 +2,21 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/), and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Fixes from the first run with real agents.
+
+### Changed
+
+- Publishing is refused, before anything is pushed, when the run started from base-branch commits that `origin` does not have. `factory doctor` and the start of a run warn about them.
+- Later stages now get the checks the factory ran, with exit codes and the last output, instead of only the implementer's summary.
+
+### Fixed
+
+- `agy` never received its prompt: `-p` makes it ignore stdin. The adapter now uses text input and JSON output, passes the schema, and fails the stage on an error or a denied action.
+- `factory doctor` recognises the Microsoft Store placeholder for `python` instead of passing it.
+- A failed sign-in check names the command that fixes it, and JSON status output is no longer echoed.
+
 ## [0.1.0] - 2026-12-06
 
 First release. A working skeleton of the design in `docs/DESIGN.md`.
@@ -24,6 +39,6 @@ First release. A working skeleton of the design in `docs/DESIGN.md`.
 
 ### Known limits
 
-- The `kit` engine needs `multiagent-kit`, which is not public yet.
+- The `kit` engine needs `multiagent-kit` (in this repository under `packages/kit`).
 - The agent CLI adapters were not exercised against the real paid services.
 - Slack and Linear intake, a daemon, cloud runners and a dashboard are not part of this release.

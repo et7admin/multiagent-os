@@ -171,12 +171,22 @@ def test_auth_status_commands() -> None:
     )
     claude = ClaudeHarness(runner=runner, which=which_for("claude", "codex"))
     assert claude.auth_status() == (True, "Logged in as someone")
-    assert claude.auth_status() == (False, "not logged in")
+    assert claude.auth_status() == (False, "not logged in; run 'claude auth login' in a terminal")
     codex = CodexHarness(runner=runner, which=which_for("claude", "codex"))
     assert codex.auth_status() == (True, "Logged in")
     assert runner.calls[0]["argv"] == ["/bin/claude", "auth", "status"]
     assert runner.calls[2]["argv"] == ["/bin/codex", "login", "status"]
     assert AgyHarness(which=which_for("agy")).auth_status() is None
+
+
+def test_json_auth_status_is_readable_and_keeps_account_details_out() -> None:
+    signed_out = result('{\n  "loggedIn": false\n}', 1)
+    signed_in = result('{\n  "loggedIn": true,\n  "email": "a@example.invalid"\n}')
+    claude = ClaudeHarness(
+        runner=ScriptedRunner([signed_out, signed_in]), which=which_for("claude")
+    )
+    assert claude.auth_status() == (False, "exit 1; run 'claude auth login' in a terminal")
+    assert claude.auth_status() == (True, "signed in")
 
 
 def test_default_factory_knows_three_harnesses() -> None:

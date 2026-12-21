@@ -68,7 +68,7 @@ factory status RUN_ID                     # one run, including the question it i
 factory resume RUN_ID --answer "Approved. Keep it opt-in."
 ```
 
-Nothing leaves your machine until you pass `--publish`. With `--publish`, the factory pushes the branch `factory/<run-id>` and opens a **draft** PR carrying your label. A human reviews and merges it.
+Nothing is pushed until you pass `--publish`. With `--publish`, the factory pushes the branch `factory/<run-id>` and opens a **draft** PR carrying your label. A human reviews and merges it. A run branches from your local base branch, so publishing is refused while that branch has commits that `origin` does not: they would otherwise land in the pull request without a review.
 
 Issue-driven use:
 
@@ -164,8 +164,8 @@ From the v0.1 design, deliberately left out:
 
 Also worth knowing:
 
-- The `kit` engine needs a tool that is not public yet.
-- The `claude`, `codex` and `agy` adapters were written against each CLI's `--help` output and the design notes. v0.1 was not run against the real paid services, so expect rough edges on first contact. See the notes in [docs/DESIGN.md](docs/DESIGN.md#deviations) and please report what you find.
+- The `kit` engine needs `multiagent-kit`, which lives in this repository under `packages/kit`. The two have not been run together on a real work item yet.
+- One small issue has been taken from GitHub to a draft pull request with real agents (`codex` building, `agy` reviewing, `builtin` engine, Windows). The `claude` adapter and the spec and retry paths have only been tested with fakes, so expect rough edges. See the notes in [docs/DESIGN.md](docs/DESIGN.md#deviations) and please report what you find.
 - The `builtin` engine commits whatever the agent leaves in the worktree, so keep generated files (caches, build output) in the repository's `.gitignore`.
 - A finished handoff cannot be resumed; request changes by starting a new run.
 

@@ -18,7 +18,14 @@ from pathlib import Path
 from multiagent_factory import contract
 from multiagent_factory.blueprint import END, RouteError, Stage
 from multiagent_factory.config import FactoryConfig, Skill, Worker
-from multiagent_factory.doctor import FAIL, Check, environment_checks
+from multiagent_factory.doctor import (
+    BASE_PUSHED,
+    FAIL,
+    WARN,
+    Check,
+    describe_commits,
+    environment_checks,
+)
 from multiagent_factory.engine import (
     Engine,
     EngineRequest,
@@ -114,6 +121,7 @@ class Runner:
         self.git = Git(runner, which)
         self.engine: Engine = engine or make_engine(config, runner=runner, which=which)
         self.which = which
+        self.proc_runner = runner
         self.clock = clock
         self.new_id: RunIdFactory = run_id_factory or (lambda: new_run_id(clock))
         self.log = log
@@ -139,6 +147,7 @@ class Runner:
             github=self.github,
             git=self.git,
             which=self.which,
+            runner=self.proc_runner,
             need_repo=needs_repo,
             need_github=is_issue or options.post or publishing,
             need_remote=publishing and any(s.kind == "pr" for s in stages),
@@ -146,6 +155,9 @@ class Runner:
         problems += [f"{c.name}: {c.detail}" for c in checks if c.status == FAIL]
         if problems:
             raise FactoryError(Status.PREFLIGHT_FAILED, "; ".join(problems))
+        for check in checks:
+            if check.name == BASE_PUSHED and check.status == WARN:
+                self.log(f"warning: {check.detail}")
 
     def fetch_item(self, request: WorkRequest) -> WorkItem:
         """Build the work item (fetching the issue through ``gh`` when needed)."""
@@ -533,6 +545,17 @@ class Runner:
         except RouteError as exc:
             raise FactoryError(Status.WORKER_OUTPUT_INVALID, str(exc)) from exc
 
+    def _last_check_output(self, state: RunState) -> str:
+        """The recorded output of the newest check, or "" when it kept no readable log."""
+        log = state.checks[-1].log if state.checks else ""
+        if not log:
+            return ""
+        path = self.store.run_dir(state.run_id) / "implement" / Path(log).name
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
     def _run_worker(self, state: RunState, stage: Stage, visit: int) -> _Step:
         worker, skills = self._worker(stage.worker)
         diff = self._review_diff(state) if worker.role == "review" else None
@@ -544,6 +567,7 @@ class Runner:
             prior=state.stage_log,
             answers=state.answers,
             diff=diff,
+            extra=contract.render_checks(state.checks, self._last_check_output(state)),
         )
         parsed = self._invoke(state, stage, worker, prompt)
         gate = stage.gate
@@ -725,11 +749,42 @@ class Runner:
         self.store.save(state)
         return _Step(route=route)
 
+    def _refuse_unpushed_base(self, state: RunState) -> None:
+        """Stop if the PR would also carry base-branch commits that nobody reviewed.
+
+        The run branches from the local base branch. Commits there that origin does not have
+        would be pushed with the work and appear in the PR, though the review never saw them.
+        """
+        cfg = self.config
+        try:
+            self.git.fetch_base(cfg.repo_path, cfg.base_branch)
+            commits = self.git.unpushed(
+                cfg.repo_path, state.base_commit or cfg.base_branch, cfg.base_branch
+            )
+        except GitError as exc:
+            raise FactoryError(
+                Status.PUBLISH_FAILED,
+                f"cannot compare '{cfg.base_branch}' with origin: {exc} {exc.detail}".strip(),
+            ) from exc
+        if commits is None:
+            raise FactoryError(
+                Status.PUBLISH_FAILED, f"cannot find 'origin/{cfg.base_branch}' after fetching it"
+            )
+        if commits:
+            raise FactoryError(
+                Status.PUBLISH_FAILED,
+                f"nothing was pushed: this run started from {len(commits)} commit(s) on "
+                f"'{cfg.base_branch}' that are not on origin and were not reviewed, and the pull "
+                f"request would include them: {describe_commits(commits)}. Push "
+                f"'{cfg.base_branch}' first and resume, or start a new run without them",
+            )
+
     def _publish(self, state: RunState, body: str) -> str:
         """Push the branch (never forced) and create or update the draft PR."""
         cfg = self.config
         if self.github is None:
             raise FactoryError(Status.PUBLISH_FAILED, "gh is not available")
+        self._refuse_unpushed_base(state)
         try:
             result = self.git.run(push_argv(state.branch), cfg.repo_path, timeout=300)
         except GitError as exc:

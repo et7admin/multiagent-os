@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from multiagent_factory.contract import render_checks
 from multiagent_factory.github import PullRequest
+from multiagent_factory.records import CheckRecord
 from multiagent_factory.runner import RunOptions, WorkRequest, build_pr_body, push_argv
 from multiagent_factory.statuses import Status
 from tests.fakes import FakeEngine, FakeGitHub, passing_outcome, stage_json
@@ -153,7 +155,7 @@ def test_push_failure_is_publish_failed_and_retryable(
     rig = make_pr_rig(factory_dir, repo)
     outcome = rig.runner.start(REQ, RunOptions(publish=True))
     assert outcome.status is Status.PUBLISH_FAILED and outcome.exit_code == 60
-    assert "git push failed" in outcome.message
+    assert "cannot compare 'main' with origin" in outcome.message
     assert rig.gh.names().count("create_draft_pr") == 0
     state = rig.store.load("run-1")
     assert (
@@ -163,8 +165,68 @@ def test_push_failure_is_publish_failed_and_retryable(
     )
     origin = tmp_path / "does-not-exist.git"
     git(tmp_path, "init", "--bare", "-q", str(origin))
+    git(repo, "push", "-q", "origin", "main")
     retried = rig.runner.resume("run-1", "retry", RunOptions(publish=True))
     assert retried.status is Status.HANDED_OFF and BRANCH in origin_branches(origin)
+
+
+def test_rejected_push_is_publish_failed(factory_dir: Path, repo: Path, tmp_path: Path) -> None:
+    origin = origin_for(repo, tmp_path)
+    git(origin, "update-ref", "refs/heads/factory", "main")  # blocks creating factory/work
+    outcome = make_pr_rig(factory_dir, repo).runner.start(REQ, RunOptions(publish=True))
+    assert outcome.status is Status.PUBLISH_FAILED and "git push failed" in outcome.message
+
+
+def test_unpushed_base_commits_block_publishing_until_pushed(
+    factory_dir: Path, repo: Path, tmp_path: Path
+) -> None:
+    origin = origin_for(repo, tmp_path)
+    (repo / "private.txt").write_text("not reviewed\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "local settings")
+    base = git(repo, "rev-parse", "main").strip()
+    git(repo, "checkout", "-q", "-b", "factory/new")
+    (repo / "g.txt").write_text("work\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "the work")
+    git(repo, "checkout", "-q", "main")
+    outcome_ = passing_outcome(branch="factory/new", base_commit=base)
+    rig = make_rig(
+        factory_dir,
+        repo,
+        stages=DEFAULT_STAGES,
+        engine=FakeEngine([outcome_]),
+        claude=[stage_json("implement"), stage_json("", "report")],
+        codex=[stage_json("pr")],
+    )
+    # Pausing before publishing still works, and the refusal comes before any push.
+    assert rig.runner.start(REQ, RunOptions()).status is Status.WAITING_ON_HUMAN
+    blocked = rig.runner.resume("run-1", "publish", RunOptions(publish=True))
+    assert blocked.status is Status.PUBLISH_FAILED
+    assert "local settings" in blocked.message and "the work" not in blocked.message
+    assert origin_branches(origin) == {"main"} and "create_draft_pr" not in rig.gh.names()
+    git(repo, "push", "-q", "origin", "main")
+    done = rig.runner.resume("run-1", "publish", RunOptions(publish=True))
+    assert done.status is Status.HANDED_OFF, done.message
+    assert origin_branches(origin) == {"main", "factory/new"}
+
+
+def test_later_stages_see_the_checks_the_factory_recorded(factory_dir: Path, repo: Path) -> None:
+    rig = make_pr_rig(factory_dir, repo)
+    rig.runner.start(REQ, RunOptions())
+    intake = rig.harnesses("claude").calls[0].prompt
+    review = rig.harnesses("codex").calls[0].prompt
+    assert "# Checks the factory ran" not in intake
+    assert "- gate tests (attempt 1): `pytest` -> exit code 0" in review
+    assert "Output of" not in review  # this fake check kept no log
+
+
+def test_check_output_is_quoted_as_data_and_clipped() -> None:
+    checks = [CheckRecord("baseline", "t", 0, 0.1), CheckRecord("gate", "t", 1, 0.1, "g.txt")]
+    text = render_checks(checks, "x" * 9000 + "THE END")
+    assert "- gate: `t` -> exit code 1" in text and "Output of 'gate':" in text
+    assert '<untrusted id="' in text and "THE END" in text and len(text) < 5000
+    assert render_checks([]) == ""
 
 
 def test_pr_creation_failure_is_publish_failed(factory_dir: Path, seed_repo: Path) -> None:
@@ -244,7 +306,7 @@ def test_pr_body_is_honest_about_failures_and_missing_review(factory_dir: Path, 
     rig = make_pr_rig(factory_dir, repo)
     from datetime import UTC, datetime
 
-    from multiagent_factory.records import CheckRecord, RunState, WorkItem, iso
+    from multiagent_factory.records import RunState, WorkItem, iso
 
     now = iso(datetime(2026, 1, 1, tzinfo=UTC))
     handmade = RunState(
