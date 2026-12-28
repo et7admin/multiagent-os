@@ -15,7 +15,9 @@ Fixes from the first runs with real agents and from an audit.
 - A run stops when Node would test the original packages of a workspace instead of the changed ones. Counts of passed tests cover every package, and skipped tests are shown.
 - The draft shows the reviewer's findings and merge risk, not only the summary. A review that says nothing is refused.
 - Works with current versions of `claude`, which refused the answer format the factory sent, so that no run with it could start.
-- Git hooks run without tokens, `claude` runs without the services connected to your account, and a push never takes tags along.
+- Stopping a run while git makes a folder no longer blocks the retry or leaves a half-filled folder in use.
+- You can answer, retry and publish while your own checkout has uncommitted files. Runs that stopped at the loop limit, on an internal error or on a failed setup command can be retried. A closed output pipe or a failed last comment no longer fails a run.
+- The project's git hooks are not run, commits are not signed, `claude` runs without the services connected to your account, and a push never takes tags along.
 - A change to a workflow, or another file that runs as soon as it is pushed, is rejected.
 - Only a plain go-ahead starts work on a stranger's issue, checked by code. `--post` puts no agent text on such an issue.
 

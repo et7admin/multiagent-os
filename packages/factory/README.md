@@ -9,7 +9,7 @@ issue ──> intake ──> triage ──> spec ──[human gate]──> imple
                                                      (test gate)   (other AI)  (draft)  (human merges)
 ```
 
-Status: **v0.1, early.** Two small changes have been made with real agents, both on a practice project. See [one finished example](docs/EXAMPLE.md) and [What has been tried](#what-has-been-tried).
+Status: **v0.1, early.** Four small changes have been made with real agents, all on a practice project. See [one finished example](docs/EXAMPLE.md) and [What has been tried](#what-has-been-tried).
 
 ## Why
 
@@ -158,7 +158,7 @@ A plain program name such as `python`, `pytest` or `npm` is taken from the repos
 
 | | `builtin` | `kit` (experimental) |
 |---|---|---|
-| Tried with real agents | **Yes**, two changes | **No.** Only with stand-ins |
+| Tried with real agents | **Yes**, four changes | **No.** Only with stand-ins |
 | What it is | A loop inside this project | Calls `multiagent-kit run` from [`packages/kit`](../kit) |
 | Who can build | `claude`, `codex`, `agy` | `claude`, `agy` |
 | Who can review inside it | Nobody; the review stage does | `claude`, `codex`, `both` |
@@ -177,7 +177,7 @@ Use `builtin`. With `kit`, the factory reads the kit's result, then repeats the 
 | `ended` | 0 | Routed to `end` (not for this factory, or cancelled). |
 | `waiting_on_human` | 10 | Paused at a gate, or at the publish step without `--publish`. |
 | `config_invalid` | 20 | Bad `factory.toml`, worker, skill or scorer. |
-| `preflight_failed` | 30 | Missing tool, not signed in, dirty repo, missing label, gh not authenticated, unknown run. |
+| `preflight_failed` | 30 | Missing tool, not signed in, uncommitted files when a run starts, missing label, gh not authenticated, unknown run. |
 | `worker_failed` | 40 | Harness non-zero exit, timeout or crash. |
 | `worker_output_invalid` | 41 | Output is not valid JSON, or names a route the stage does not allow. |
 | `implement_failed` | 50 | The engine did not pass the gate. |
@@ -196,7 +196,8 @@ Command-line usage errors exit with 2 (the `argparse` default).
 - **No shell.** Every subprocess uses an argument list. On timeout the whole process tree is killed, and whatever a finished command left running is ended too. If the factory itself is killed by force, its agents end with it on Windows. On macOS and Linux an agent can live on after a `kill -9`: check before you retry.
 - **Read-only stages.** `claude` never gets the services connected to your account (`--strict-mcp-config`). Non-implement stages run it with `--tools "Read,Glob,Grep"` and `codex` with `--sandbox read-only`. `agy` has no verified read-only switch, so its read-only behaviour rests on the prompt.
 - **Strangers cannot start a build.** An issue by someone outside the repository waits for your `build` (or a plain `approved` to its description). The factory checks that word itself; no AI decides what you meant. Their comments are never given to an agent, and `--post` puts no agent text on their issue.
-- **The easy ways to your GitHub sign-in are closed** for tests and agents: `gh`, its tokens, and git's saved logins. That includes your project's git hooks when the factory commits. SSH keys, and anything else your account can read, are not. Tests also get no environment variables that look like secrets.
+- **The easy ways to your GitHub sign-in are closed** for tests and agents: `gh`, its tokens, and git's saved logins. SSH keys, and anything else your account can read, are not. Tests also get no environment variables that look like secrets.
+- **Your project's git hooks do not run** for the factory's own commit and push, and the commit is not signed: a hook could run code from the change, or stop every run. `factory doctor` names the hooks it finds. Let CI do those checks.
 - **Posted text is cleaned.** Known key formats, secrets in your `.env` files (by name or look, 8 characters or more) and your home folder are removed from pull requests and comments, and nothing in them can notify people, close issues or load images.
 - **What you see is what is pushed.** One commit: the one that was tested and reviewed. If the branch moved since, publishing is refused.
 - **One command at a time.** A second command on the same run is refused.
@@ -227,15 +228,16 @@ From the v0.1 design, deliberately left out:
 
 | | With real agents | With stand-ins |
 |---|---|---|
-| `builtin` engine | Two changes on a practice project, on Windows | Yes |
-| `codex` building, `agy` reviewing | Both changes | Yes |
-| `claude` in any role | No | Yes |
+| `builtin` engine | Four changes on a practice project, on Windows | Yes |
+| `codex` building, `agy` reviewing | Three changes | Yes |
+| `claude` building, `codex` reviewing | One change | Yes |
+| `claude` writing a spec that stops for approval | Once | Yes |
 | `kit` engine | No | Yes |
 | The scheduled example | No | No |
 | macOS | No | No |
 | Linux | No | The test suite, on every change |
 
-The first change went to a draft pull request; the second one stopped before that step. The checks described under [What "the tests passed" means](#what-the-tests-passed-means) are newer than both. Expect rough edges, and please report them.
+One change went to a draft pull request; the other three stopped before that step. Expect rough edges, and please report them.
 
 Also worth knowing:
 

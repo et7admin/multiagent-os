@@ -87,7 +87,7 @@ factory run --request "Fix the off-by-one in pagination"
 
 ## Status
 
-Early software. Two small changes have been made with real agents, both on a practice project on Windows, with `codex` building and `agy` reviewing. [What has been tried](packages/factory/README.md#what-has-been-tried) says exactly what has and has not. Start on a repository you don't mind.
+Early software. Four small changes have been made with real agents, all on a practice project on Windows: three with `codex` building and `agy` reviewing, one with `claude` building and `codex` reviewing. [What has been tried](packages/factory/README.md#what-has-been-tried) says exactly what has and has not. Start on a repository you don't mind.
 
 It is **not a security sandbox**: the agents, and the tests of what they wrote, run as you. Read [the security notes](packages/factory/SECURITY.md) first.
 

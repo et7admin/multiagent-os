@@ -282,15 +282,20 @@ def _missing_script(argv: Sequence[str], cwd: Path) -> str | None:
 # --------------------------------------------------------------------------- environment
 
 
-def _no_git_sign_in(env: dict[str, str]) -> None:
-    """Make git forget its saved logins: an empty helper clears the ones set elsewhere."""
+def set_git_option(env: dict[str, str], key: str, value: str) -> None:
+    """Set a git setting for every git command that runs in ``env``."""
     try:
         count = int(env.get("GIT_CONFIG_COUNT", "0"))
     except ValueError:
         count = 0
-    env[f"GIT_CONFIG_KEY_{count}"] = "credential.helper"
-    env[f"GIT_CONFIG_VALUE_{count}"] = ""
+    env[f"GIT_CONFIG_KEY_{count}"] = key
+    env[f"GIT_CONFIG_VALUE_{count}"] = value
     env["GIT_CONFIG_COUNT"] = str(count + 1)
+
+
+def _no_git_sign_in(env: dict[str, str]) -> None:
+    """Make git forget its saved logins: an empty helper clears the ones set elsewhere."""
+    set_git_option(env, "credential.helper", "")
     env["GIT_TERMINAL_PROMPT"] = "0"
 
 
@@ -343,23 +348,22 @@ def agent_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
 @contextlib.contextmanager
 def fresh_copy(git: Git, repo: Path, commit: str, folder: Path) -> Iterator[Path]:
     """A clean checkout of exactly ``commit``, removed afterwards."""
-    _drop_copy(git, repo, folder)
+    drop_worktree(git, repo, folder)
     wanted, number = folder, 1
     while folder.exists():  # something still holds the last copy: use a new folder
         number += 1
         folder = wanted.with_name(f"{wanted.name}-{number}")
     folder.parent.mkdir(parents=True, exist_ok=True)
-    git.out(["worktree", "add", "-q", "--detach", str(folder), commit], repo)
+    git.out(["worktree", "add", "-f", "-f", "-q", "--detach", str(folder), commit], repo)
     try:
         yield folder
     finally:
-        _drop_copy(git, repo, folder)
+        drop_worktree(git, repo, folder)
 
 
-def _drop_copy(git: Git, repo: Path, folder: Path) -> None:
-    if not folder.exists():
-        return
-    git.run(["worktree", "remove", "-f", str(folder)], repo)
+def drop_worktree(git: Git, repo: Path, folder: Path) -> None:
+    """Remove a worktree, also one that git was making when it was stopped (git locks those)."""
+    git.run(["worktree", "remove", "-f", "-f", str(folder)], repo)
     if folder.exists():  # a program still holds a file open: leave it, but forget the worktree
         for _ in range(10):  # Windows lets go of a killed program's files a moment later
             shutil.rmtree(folder, ignore_errors=True)

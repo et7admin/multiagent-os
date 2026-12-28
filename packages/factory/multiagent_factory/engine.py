@@ -7,8 +7,10 @@ security sandbox: the agent runs with your user's permissions inside a git workt
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import tempfile
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -44,10 +46,12 @@ from multiagent_factory.testrun import (
     CommandNotFound,
     agent_env,
     clean_env,
+    drop_worktree,
     fresh_copy,
     linked_packages,
     passed_tests,
     resolve,
+    set_git_option,
     skipped_tests,
     use_the_copy,
 )
@@ -72,6 +76,26 @@ class GitError(Exception):
 
 
 _REMOTE = ("fetch", "push")
+NO_HOOKS = str(Path(tempfile.gettempdir()) / "multiagent-factory-no-hooks")  # never made
+
+
+def _git_folder(worktree: Path) -> Path | None:
+    """Where git keeps its notes about ``worktree``, or None when that is not a worktree."""
+    try:
+        text = (worktree / ".git").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    folder = Path(text.partition(":")[2].strip())
+    return folder if folder.is_dir() else None
+
+
+def ready_worktree(worktree: Path) -> bool:
+    """Whether git finished making ``worktree``. It holds a lock until every file is there."""
+    notes = _git_folder(worktree)
+    if notes is None or (notes / "locked").exists():
+        return False
+    (notes / "index.lock").unlink(missing_ok=True)  # of a git that was stopped: the run is ours
+    return True
 
 
 class Git:
@@ -96,14 +120,18 @@ class Git:
         *,
         timeout: int = GIT_TIMEOUT,
         input_text: str | None = None,
+        own_settings: bool = True,
     ) -> ProcResult:
         """Run git and return the raw result."""
         exe = self._which("git")
         if exe is None:
             raise GitError("git is not on PATH")
         try:
-            # A project's git hooks can run code from the change, so they get no tokens either.
-            env = None if args[0] in _REMOTE else clean_env()
+            env = dict(os.environ) if args[0] in _REMOTE else clean_env()
+            # A project's hooks could run code from the change, or refuse the factory's commit.
+            if own_settings:
+                set_git_option(env, "core.hooksPath", NO_HOOKS)
+            set_git_option(env, "commit.gpgsign", "false")  # it would wait for a passphrase
             return self._runner(
                 [exe, *args], cwd=cwd, timeout=timeout, input_text=input_text, env=env
             )
@@ -802,14 +830,15 @@ class BuiltinEngine:
     def _open_worktree(self, req: EngineRequest) -> tuple[Path, str, str, bool]:
         """``(worktree, branch, base commit, untouched)``, reusing what an interrupted try left."""
         git, repo = self._git, req.config.repo_path
-        if req.previous and (Path(req.previous.worktree) / ".git").exists():
+        if req.previous and ready_worktree(Path(req.previous.worktree)):
             return Path(req.previous.worktree), req.previous.branch, req.previous.base_commit, False
         base = git.commit_sha(repo, req.config.base_branch)
         branch = f"factory/{req.run_id}"
         wt = req.run_dir / "worktree"
         if git.branch_exists(repo, branch):
             base = git.out(["merge-base", base, branch], repo).strip()
-            if not (wt / ".git").exists():
+            if not ready_worktree(wt):
+                drop_worktree(git, repo, wt)
                 git.run(["worktree", "prune"], repo)
                 number = 1
                 while wt.exists():  # the rest of a folder that something still holds

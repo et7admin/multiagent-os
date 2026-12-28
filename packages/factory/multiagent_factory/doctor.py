@@ -105,6 +105,12 @@ def _repo_checks(
         checks.append(
             Check("working tree", FAIL, f"uncommitted changes, commit them first: {detail[:120]!r}")
         )
+    hooks = _commit_hooks(git, repo)
+    if hooks:
+        detail = (
+            f"{', '.join(hooks)}: not run for the factory's own commit and push, so CI must check"
+        )
+        checks.append(Check("git hooks", WARN, detail))
     if need_remote:
         result = git.run(["remote", "get-url", "origin"], repo)
         if result.exit_code == 0:
@@ -112,6 +118,14 @@ def _repo_checks(
         else:
             checks.append(Check("git remote", remote_severity, "no 'origin' remote to push to"))
     return checks
+
+
+def _commit_hooks(git: Git, repo: Path) -> list[str]:
+    """The project's hooks that would run for a commit or a push."""
+    result = git.run(["config", "--get", "core.hooksPath"], repo, own_settings=False)
+    folder = repo / (result.stdout.strip() or ".git/hooks")
+    names = ("pre-commit", "commit-msg", "prepare-commit-msg", "pre-push")
+    return [name for name in names if (folder / name).is_file()]
 
 
 def describe_commits(commits: list[str], limit: int = 5) -> str:

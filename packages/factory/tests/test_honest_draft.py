@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from multiagent_factory import changes
-from multiagent_factory.doctor import _node_setup
+from multiagent_factory.doctor import _commit_hooks, _node_setup
 from multiagent_factory.engine import Git
 from multiagent_factory.outgoing import inert, local_secrets, redact
 from multiagent_factory.records import Answer
@@ -136,16 +136,15 @@ def test_logins_without_a_name_and_hidden_mentions_are_cleaned() -> None:
     assert "&#x40;" not in inert("&#x40;octocat")
 
 
-def test_git_hooks_get_no_tokens(fresh_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MY_API_KEY", "made-up")
+def test_the_projects_hooks_do_not_run_but_are_named(fresh_repo: Path) -> None:
     hook = fresh_repo / ".git" / "hooks" / "pre-commit"
     hook.parent.mkdir(exist_ok=True)
-    hook.write_text('#!/bin/sh\necho "seen:$MY_API_KEY" > hook.txt\n', newline="\n")
+    hook.write_text("#!/bin/sh\nexit 1\n", newline="\n")
     hook.chmod(0o755)
     (fresh_repo / "new.txt").write_text("x")
     Git().out(["add", "new.txt"], fresh_repo)
     Git().out(["commit", "-m", "x"], fresh_repo)
-    assert (fresh_repo / "hook.txt").read_text().strip() == "seen:"
+    assert _commit_hooks(Git(), fresh_repo) == ["pre-commit"]
 
 
 def test_a_push_never_takes_tags_along(fresh_repo: Path, tmp_path: Path) -> None:

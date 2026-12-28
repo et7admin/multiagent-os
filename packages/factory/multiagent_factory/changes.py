@@ -97,6 +97,11 @@ RUNS_WHEN_PUSHED: tuple[str, ...] = (
     ".circleci/**",
     "azure-pipelines*.yml",
     "Jenkinsfile",
+    ".travis.yml",
+    "bitbucket-pipelines.yml",
+    ".buildkite/**",
+    ".drone.yml",
+    "appveyor.yml",
 )
 TEST_FILES: tuple[str, ...] = (
     "**/tests/**",

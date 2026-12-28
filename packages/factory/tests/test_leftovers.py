@@ -140,7 +140,7 @@ def test_a_broken_worktree_never_becomes_the_users_checkout(
             seq=4,
         )
     )
-    assert second.success and Path(second.worktree) != broken
+    assert second.success and (Path(second.worktree) / ".git").is_file()
     assert git(fresh_repo, "rev-parse", "main") == before
     assert git(fresh_repo, "diff", "--cached", "--name-only") == ""
 

@@ -98,6 +98,10 @@ RETRYABLE = frozenset(
     }
 )
 _CUT_OFF = (Status.INTERRUPTED.value, Status.RUNNING.value)
+#: Failures between two steps. Before the first step ends, a new run loses nothing.
+_RETRYABLE_ONCE_STARTED = frozenset(
+    {Status.PREFLIGHT_FAILED.value, Status.INTERNAL_ERROR.value, Status.LOOP_LIMIT.value}
+)
 _RETRYABLE_STATES = frozenset({s.value for s in RETRYABLE} | {Status.RUNNING.value})
 #: Answers that let work on a stranger's issue begin.
 GO_AHEAD = frozenset({"yes", "y", "ok", "approve", "approved", "go", "retry"})
@@ -169,7 +173,12 @@ class Runner:
     # ------------------------------------------------------------------ public API
 
     def preflight(
-        self, request: WorkRequest, options: RunOptions, *, existing_issue: bool = False
+        self,
+        request: WorkRequest,
+        options: RunOptions,
+        *,
+        existing_issue: bool = False,
+        started: bool = False,
     ) -> None:
         """Raise ``preflight_failed`` (listing every problem) if the environment cannot run this."""
         cfg = self.config
@@ -191,7 +200,11 @@ class Runner:
             need_github=is_issue or options.post or publishing,
             need_remote=publishing and any(s.kind == "pr" for s in stages),
         )
-        problems += [f"{c.name}: {c.detail}" for c in checks if c.status == FAIL]
+        # A run that has started works on its own branch; the checkout may be in use meanwhile.
+        ignored = {"working tree"} if started else set()
+        problems += [
+            f"{c.name}: {c.detail}" for c in checks if c.status == FAIL and c.name not in ignored
+        ]
         if problems:
             raise FactoryError(Status.PREFLIGHT_FAILED, "; ".join(problems))
         for check in checks:
@@ -302,6 +315,7 @@ class Runner:
             WorkRequest(issue=state.work_item.number),
             options,
             existing_issue=state.work_item.kind == "issue",
+            started=True,
         )
         stage = self.config.blueprint.stages.get(state.current_stage)
         if state.branch and not state.builders and (stage is None or stage.kind != "pr"):
@@ -572,12 +586,15 @@ class Runner:
                     duration=duration,
                 )
                 if stage.gate is not None:
-                    self._post_pause(
-                        state,
-                        _gate_pause(stage, step.summary, step.questions),
-                        options,
-                        final=True,
-                    )
+                    try:
+                        self._post_pause(
+                            state,
+                            _gate_pause(stage, step.summary, step.questions),
+                            options,
+                            final=True,
+                        )
+                    except FactoryError as exc:  # the work itself is done
+                        self.log(f"warning: {exc.message}")
                 return Status.HANDED_OFF, step.summary or "handed off"
             self.store.append_event(
                 state.run_id,
@@ -1266,8 +1283,9 @@ def _goes_ahead(answer: str, word: str) -> bool:
 
 def _can_retry(state: RunState) -> bool:
     """A failed step, or one that could not start although earlier steps had finished."""
-    stopped = state.status == Status.PREFLIGHT_FAILED.value and bool(state.stage_log)
-    return state.status in _RETRYABLE_STATES or stopped
+    return state.status in _RETRYABLE_STATES or (
+        state.status in _RETRYABLE_ONCE_STARTED and bool(state.stage_log)
+    )
 
 
 def is_asking(state: RunState) -> bool:
@@ -1302,6 +1320,12 @@ def next_steps(state: RunState, store: RunStore) -> list[str]:
         return lines
     if _can_retry(state):
         lines = []
+        if state.status == Status.LOOP_LIMIT.value:
+            if state.branch:
+                lines.append(
+                    f"see the change so far:  git diff {state.base_branch}...{state.branch}"
+                )
+            return [*lines, f"allow one more round:   factory retry {state.run_id}"]
         last = state.checks[-1] if state.checks else None
         if state.status == Status.IMPLEMENT_FAILED.value and last is not None and last.log:
             log = store.run_dir(state.run_id) / "implement" / last.log

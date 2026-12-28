@@ -64,11 +64,19 @@ class _Out:
 
     @staticmethod
     def out(text: str = "") -> None:
-        print(text, file=sys.stdout, flush=True)
+        _Out._write("stdout", text)
 
     @staticmethod
     def err(text: str) -> None:
-        print(text, file=sys.stderr, flush=True)
+        _Out._write("stderr", text)
+
+    @staticmethod
+    def _write(name: str, text: str) -> None:
+        """Print. A reader that has gone away (``| head``) must not stop the run."""
+        try:
+            print(text, file=getattr(sys, name), flush=True)
+        except (OSError, ValueError):
+            setattr(sys, name, io.StringIO())
 
 
 def _write_any_text() -> None:

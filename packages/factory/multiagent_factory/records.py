@@ -61,6 +61,8 @@ def atomic_write(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())  # or a power cut could leave it empty
         # On Windows this fails for a moment while another command reads the file.
         _patiently(lambda: Path(tmp).replace(path))
     except BaseException:
