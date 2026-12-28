@@ -78,6 +78,7 @@ def resolve(command: str, *, which: Which, repo: Path, cwd: Path) -> Command:
     the project's virtual environment first, then on PATH. The full path also makes Windows
     ``.cmd`` programs such as ``npm`` start without a shell.
     """
+    repo, cwd = repo.absolute(), cwd.absolute()
     argv = split_command(command) if command.strip() else []
     if not argv:
         raise CommandNotFound("the command is empty")
@@ -87,7 +88,7 @@ def resolve(command: str, *, which: Which, repo: Path, cwd: Path) -> Command:
         if found is None:
             raise CommandNotFound(f"'{name}' does not exist in {repo}")
         project = any(part in (".venv", "venv") for part in Path(name).parts)
-        return Command([found, *argv[1:]], _python_path(cwd) if project else {}, project)
+        return Command([found, *argv[1:]], _python_path(cwd), project)
     launcher_version = name == "py" and len(argv) > 1 and bool(re.match(r"-\d", argv[1]))
     found = None if launcher_version else _project_program(repo, name)
     if found is not None:
@@ -95,14 +96,66 @@ def resolve(command: str, *, which: Which, repo: Path, cwd: Path) -> Command:
     found = which(name)
     if found is None:
         raise CommandNotFound(f"'{name}' is not on PATH")
-    return Command([found, *argv[1:]], {})
+    return Command([found, *argv[1:]], _python_path(cwd))
 
 
 def _python_path(cwd: Path) -> dict[str, str]:
-    """Make the copy win over an editable install, which points at the original checkout."""
-    source = cwd / "src" if (cwd / "src").is_dir() else cwd
+    """Make the copy win over an editable install, which points at the original checkout.
+
+    Always set: the environment with that install may be anywhere (conda, a shared one). The path
+    must be absolute, because the tests start in another folder.
+    """
+    sources = [str(p) for p in (cwd / "src", cwd) if p == cwd or p.is_dir()]
     earlier = os.environ.get("PYTHONPATH")
-    return {"PYTHONPATH": os.pathsep.join([str(source), *([earlier] if earlier else [])])}
+    return {"PYTHONPATH": os.pathsep.join([*sources, *([earlier] if earlier else [])])}
+
+
+#: Prints every folder that Python imports from, also the ones an editable install hides in a hook.
+_IMPORT_FOLDERS = """
+import json, os, sys
+found = [p for p in sys.path if p]
+for name, module in list(sys.modules.items()):
+    if name.startswith("__editable__"):
+        found += [os.path.dirname(p) for p in getattr(module, "MAPPING", {}).values()]
+print(json.dumps(found))
+"""
+
+
+def _python_of(program: Path) -> str | None:
+    """The Python that ``program`` is, or that it was installed for (``pytest`` beside it)."""
+    if program.stem.lower().startswith("python"):
+        return str(program)
+    if program.stem.lower() not in ("pytest", "py.test", "nose2", "ward", "coverage"):
+        return None
+    return _existing(program.parent / "python") or _existing(program.parent.parent / "python")
+
+
+def use_the_copy(command: Command, *, repo: Path, cwd: Path, runner: ProcRunner) -> Command:
+    """Point every folder of ``repo`` that Python imports from to the same folder in the copy.
+
+    A project with its packages in subfolders is often installed with links to the original
+    checkout. Without this, its tests would run on the old code and pass.
+    """
+    python = _python_of(Path(command.argv[0]))
+    repo, cwd = repo.absolute(), cwd.absolute()
+    if python is None or repo == cwd:
+        return command
+    try:
+        result = runner([python, "-c", _IMPORT_FOLDERS], cwd=cwd, timeout=60, env=clean_env())
+        folders = json.loads(result.stdout.strip().splitlines()[-1])
+    except (ProcessStartError, ValueError, IndexError):
+        return command
+    moved: list[str] = []
+    for folder in folders if isinstance(folders, list) else []:
+        path = Path(str(folder))
+        if path.is_relative_to(cwd) or not path.is_relative_to(repo):
+            continue
+        inside = cwd / path.relative_to(repo)
+        if inside.is_dir() and str(inside) not in moved:
+            moved.append(str(inside))
+    env = dict(command.env)
+    env["PYTHONPATH"] = os.pathsep.join([*moved, env.get("PYTHONPATH", "")]).strip(os.pathsep)
+    return Command(command.argv, env, command.from_project)
 
 
 def _module_of(argv: Sequence[str]) -> str | None:
@@ -160,6 +213,18 @@ def _missing_script(argv: Sequence[str], cwd: Path) -> str | None:
 # --------------------------------------------------------------------------- environment
 
 
+def _no_git_sign_in(env: dict[str, str]) -> None:
+    """Make git forget its saved logins: an empty helper clears the ones set elsewhere."""
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = "credential.helper"
+    env[f"GIT_CONFIG_VALUE_{count}"] = ""
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+
+
 def _no_gh_folder() -> str:
     """A folder that does not exist, so ``gh`` finds no saved sign-in."""
     return str(Path(tempfile.gettempdir()) / "multiagent-factory-no-gh-sign-in")
@@ -177,7 +242,7 @@ def clean_env(keep: Sequence[str] = (), extra: Mapping[str, str] | None = None) 
         for name, value in os.environ.items()
         if name.upper() in kept or not (SECRET_NAME.search(name) or looks_secret(value))
     }
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    _no_git_sign_in(env)
     if "GH_CONFIG_DIR" not in kept:
         env["GH_CONFIG_DIR"] = _no_gh_folder()
     env.update(extra or {})
@@ -186,7 +251,12 @@ def clean_env(keep: Sequence[str] = (), extra: Mapping[str, str] | None = None) 
 
 def agent_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment for an agent CLI: its own keys stay, the GitHub sign-in does not."""
-    env = {k: v for k, v in os.environ.items() if k.upper() not in GITHUB_TOKENS}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in GITHUB_TOKENS and "ASKPASS" not in k.upper()
+    }
+    _no_git_sign_in(env)
     env["GH_CONFIG_DIR"] = _no_gh_folder()
     env.update(extra or {})
     return env

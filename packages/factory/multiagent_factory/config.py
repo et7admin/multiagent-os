@@ -37,6 +37,7 @@ _REPO_KEYS = {
     "test_env",
     "protected",
     "allow_test_setup",
+    "allow_private_data",
 }
 _DEFAULT_KEYS = {"harness", "timeout", "publish"}
 _IMPLEMENT_KEYS = {"engine", "reviewer", "max_attempts"}
@@ -135,6 +136,7 @@ class FactoryConfig:
     test_timeout: int = 600
     test_env: tuple[str, ...] = ()
     allow_test_setup: tuple[str, ...] = ()
+    allow_private_data: tuple[str, ...] = ()
 
     @property
     def root(self) -> Path:
@@ -204,6 +206,8 @@ def family(harness: str) -> str:
 def load_config(path: Path) -> FactoryConfig:
     """Load ``path`` (a ``factory.toml``). Raises :class:`ConfigError` listing every problem."""
     problems = _Problems()
+    # Absolute, because records and test copies are used from other folders.
+    path = path.absolute()
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -328,6 +332,7 @@ def _build(path: Path, data: dict[str, object], p: _Problems) -> FactoryConfig |
     test_timeout = _int(repo, "test_timeout", "repository.", p, default=600)
     test_env = _str_list(repo, "test_env", "repository.", p)
     allow_test_setup = _str_list(repo, "allow_test_setup", "repository.", p)
+    allow_private_data = _str_list(repo, "allow_private_data", "repository.", p)
 
     defaults = _sub(data, "defaults", "", p) or {}
     _unknown(defaults, _DEFAULT_KEYS, "defaults.", p)
@@ -401,6 +406,7 @@ def _build(path: Path, data: dict[str, object], p: _Problems) -> FactoryConfig |
         test_timeout=test_timeout,
         test_env=test_env,
         allow_test_setup=allow_test_setup,
+        allow_private_data=allow_private_data,
     )
 
 

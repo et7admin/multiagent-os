@@ -63,6 +63,7 @@ from multiagent_factory.records import (
     WorkItem,
     iso,
     new_run_id,
+    short_path,
     utc_now,
 )
 from multiagent_factory.statuses import (
@@ -624,12 +625,18 @@ class Runner:
         base = state.base_commit or self.config.base_branch
         state.partial_review = ""
         try:
-            diff = self.git.diff(self.config.repo_path, base, state.branch)
+            diff = self.git.diff(
+                self.config.repo_path, base, state.head_commit or f"refs/heads/{state.branch}"
+            )
         except GitError as exc:
             raise FactoryError(
                 Status.IMPLEMENT_FAILED,
                 f"cannot compute the diff for review: {exc} {exc.detail}".strip(),
             ) from exc
+        if not diff.strip():
+            raise FactoryError(
+                Status.IMPLEMENT_FAILED, f"branch '{state.branch}' has no change to review"
+            )
         gaps = []
         if len(diff) > contract.MAX_DIFF_CHARS:
             gaps.append(f"only the first {contract.MAX_DIFF_CHARS:,} of {len(diff):,} characters")
@@ -654,17 +661,33 @@ class Runner:
             + contract.untrusted("changed-files", files)
         )
 
-    def _tidy(self, state: RunState) -> None:
-        """Undo what a read-only stage left in the run's own worktree."""
+    def _position(self, state: RunState) -> tuple[Path, str, str] | None:
+        """``(folder, branch, commit)`` of the run's own worktree, once there is a change in it."""
         folder = Path(state.worktree) if state.worktree else None
         if folder is None or not state.head_commit or not (folder / ".git").exists():
+            return None
+        branch = self.git.run(["symbolic-ref", "-q", "--short", "HEAD"], folder).stdout.strip()
+        try:
+            return folder, branch, self.git.commit_sha(folder, "HEAD")
+        except GitError:
+            return None
+
+    def _tidy(self, state: RunState, before: tuple[Path, str, str] | None) -> None:
+        """Undo what a read-only stage left in the run's own worktree, commits included."""
+        if before is None:
             return
+        folder, branch, commit = before
         try:
             clean, detail = self.git.is_clean(folder)
-            if clean:
+            if not clean:
+                self.git.out(["checkout", "-q", "HEAD", "--", "."], folder)
+                self.git.out(["clean", "-fdq"], folder)
+            if self._position(state) != before:
+                detail = f"{detail} (it also moved the branch)".strip()
+                back = ["-B", branch, commit] if branch else ["--detach", commit]
+                self.git.out(["checkout", "-q", *back], folder)
+            elif clean:
                 return
-            self.git.out(["checkout", "-q", "HEAD", "--", "."], folder)
-            self.git.out(["clean", "-fdq"], folder)
         except GitError as exc:
             self.log(f"warning: could not tidy the worktree: {exc}")
             return
@@ -823,10 +846,11 @@ class Runner:
                 if part
             ),
         )
+        before = self._position(state)
         try:
             parsed = self._invoke(state, stage, worker, prompt)
         finally:
-            self._tidy(state)
+            self._tidy(state, before)
         gate = stage.gate
         self._check_route(stage, parsed.route, gated=gate is not None)
         state.stage_log.append(
@@ -906,7 +930,11 @@ class Runner:
     def _ask_before_building(self, state: RunState, stage: Stage) -> Pause | None:
         """A pause when a stranger's text would be the first thing to make an agent write code."""
         item = state.work_item
-        if item.kind != "issue" or item.author_trusted or state.answers:
+        if item.kind != "issue" or item.author_trusted:
+            return None
+        # Only a plain go-ahead counts, and code checks it. An agent that has read the stranger's
+        # text decides what a longer answer means, and it can be talked into misreading a "no".
+        if state.answers and _goes_ahead(state.answers[-1].text, "build"):
             return None
         who = item.author or "someone the factory cannot identify"
         return Pause(
@@ -1038,6 +1066,12 @@ class Runner:
             )
         body = build_pr_body(state, cfg)
         self.store.write_text(state.run_id, "pr-body.md", body)
+        try:
+            self._refuse_changed_branch(state)
+        except FactoryError as exc:
+            state.pause = Pause("publish", stage.name, "publish", exc.message, exc.message)
+            self.store.save(state)
+            raise
         if not (options.publish or cfg.publish):
             note = (
                 f"the change is ready on branch '{state.branch}' on this computer; nothing was "
@@ -1152,7 +1186,13 @@ class Runner:
             raise FactoryError(
                 Status.PUBLISH_FAILED, "gh is not available to post the gate comment"
             )
-        body = _gate_comment(state, pause, Cleaner(self.config.repo_path), resumable=not final)
+        if state.work_item.author_trusted:
+            body = _gate_comment(state, pause, Cleaner(self.config.repo_path), resumable=not final)
+        else:  # an agent that read a stranger's text does not get to publish unread
+            body = (
+                f"{OWN_COMMENT} `{state.run_id}` has stopped for a person. Its text is not shown "
+                "here, because this issue was written by someone outside the repository."
+            )
         try:
             self.github.comment(self.config.github, state.work_item.number, body)
         except GitHubError as exc:
@@ -1237,7 +1277,7 @@ def next_steps(state: RunState, store: RunStore) -> list[str]:
         if state.status == Status.IMPLEMENT_FAILED.value and last is not None and last.log:
             log = store.run_dir(state.run_id) / "implement" / last.log
             if log.is_file():
-                lines.append(f"read the whole test output:  {log}")
+                lines.append(f"read the whole test output:  {short_path(log)}")
         return [*lines, f"run the failed step again:   factory retry {state.run_id}"]
     return []
 
@@ -1320,7 +1360,7 @@ def _folded(name: str, text: str, clean: Cleaner, limit: int) -> list[str]:
 
 def _result_line(state: RunState) -> str:
     """The factory's own result, in words, from the newest test run."""
-    tests = [c for c in state.checks if c.name.startswith("gate")]
+    tests = [c for c in state.checks if c.name.startswith("gate") and "(kit attempt" not in c.name]
     if not tests:
         return "**The factory has no test result for this change.**"
     last = tests[-1]

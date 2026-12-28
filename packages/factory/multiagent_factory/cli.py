@@ -22,7 +22,7 @@ from multiagent_factory.engine import Engine, Git
 from multiagent_factory.github import GhCli, GitHubClient, GitHubError
 from multiagent_factory.harness import HarnessFactory, default_harness_factory
 from multiagent_factory.proc import ProcRunner, run_process
-from multiagent_factory.records import Clock, RunIdFactory, RunStore, utc_now
+from multiagent_factory.records import Clock, RunIdFactory, RunStore, short_path, utc_now
 from multiagent_factory.runner import (
     Runner,
     RunOptions,
@@ -422,7 +422,7 @@ def _report_outcome(outcome: RunOutcome, wants_json: bool) -> int:
     for line in contract.render_questions(outcome.questions):
         _Out.out(line)
     if outcome.record_path is not None:
-        _Out.out(f"record: {outcome.record_path}")
+        _Out.out(f"record: {short_path(outcome.record_path)}")
     _print_next(outcome.next_steps)
     if wants_json:
         _Out.out(_summary_json(outcome.run_id, outcome.status, outcome.record_path))

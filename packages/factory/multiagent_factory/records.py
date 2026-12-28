@@ -36,6 +36,14 @@ def new_run_id(clock: Clock = utc_now) -> str:
     return f"{clock().astimezone(UTC):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
 
 
+def short_path(path: Path) -> str:
+    """``path`` from the current folder when it is inside it, for messages."""
+    try:
+        return str(path.relative_to(Path.cwd()))
+    except ValueError:
+        return str(path)
+
+
 def _patiently[T](action: Callable[[], T], tries: int = 40) -> T:
     """Do ``action``, and again for up to two seconds while Windows says the file is in use."""
     for _ in range(tries - 1):

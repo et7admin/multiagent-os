@@ -31,7 +31,7 @@ def test_a_plain_name_comes_from_path_with_its_full_name(tmp_path: Path) -> None
     ready = resolve(
         "npm test", which=lambda n: f"C:/node/{n}.cmd", repo=tmp_path, cwd=tmp_path / "copy"
     )
-    assert ready.argv == ["C:/node/npm.cmd", "test"] and ready.env == {}
+    assert ready.argv == ["C:/node/npm.cmd", "test"]
     with pytest.raises(CommandNotFound, match="not on PATH"):
         resolve("npm test", which=lambda n: None, repo=tmp_path, cwd=tmp_path)
     with pytest.raises(CommandNotFound):

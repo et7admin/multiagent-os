@@ -9,7 +9,7 @@ import tomllib
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from multiagent_factory.outgoing import home_paths, looks_secret
+from multiagent_factory.outgoing import hard_to_guess, home_paths, looks_secret
 from multiagent_factory.proc import split_command
 
 FORBIDDEN_ADDED: tuple[str, ...] = (
@@ -87,6 +87,24 @@ TEST_SETUP: tuple[str, ...] = (
     "**/.npmrc",
     "**/.yarnrc*",
     "**/pnpm-workspace.yaml",
+)
+#: Files that GitHub or another service runs as soon as they are pushed, before anyone read them.
+RUNS_WHEN_PUSHED: tuple[str, ...] = (
+    ".github/workflows/**",
+    ".github/actions/**",
+    ".gitlab-ci.yml",
+    ".circleci/**",
+    "azure-pipelines*.yml",
+    "Jenkinsfile",
+)
+TEST_FILES: tuple[str, ...] = (
+    "**/tests/**",
+    "**/test/**",
+    "**/__tests__/**",
+    "**/test_*.py",
+    "**/*_test.*",
+    "**/*.test.*",
+    "**/*.spec.*",
 )
 _PYPROJECT_TOOLS = ("pytest", "coverage", "tox", "nox", "hatch", "poe", "pdm")
 _PACKAGE_KEYS = ("scripts", "jest", "vitest", "mocha", "ava", "tap", "c8", "nyc")
@@ -176,19 +194,33 @@ def integrity_violations(
 
 
 def private_data(
-    added: Sequence[tuple[str, str]], new_files: Sequence[tuple[str, bytes]], secrets: Sequence[str]
+    added: Sequence[tuple[str, str]],
+    new_files: Sequence[tuple[str, bytes]],
+    secrets: Sequence[str],
+    allowed: Sequence[str] = (),
 ) -> list[str]:
     """Secrets and this computer's home folder in what the change adds."""
     homes = [p.lower() for p in home_paths()]
+    known = [s for s in secrets if hard_to_guess(s)]
     problems: list[str] = []
     for file, text in added:
-        if looks_secret(text) or any(s in text for s in secrets):
-            problems.append(f"secret: {file} adds what looks like a key or password")
+        if is_protected(file, allowed):
+            continue
+        why = "text in the format of a key" if looks_secret(text) else ""
+        if not why and any(s in text for s in known):
+            why = "a value that this computer keeps as a secret"
+        if why:
+            problems.append(
+                f"secret: {file} adds {why}. A person who knows it is harmless can list the file "
+                "in repository.allow_private_data"
+            )
         elif any(h in text.lower() for h in homes):
             problems.append(f"private_path: {file} adds this computer's home folder")
     for file, raw in new_files:
         lowered = raw.lower()
-        if any(h.encode() in lowered or h.encode("utf-16-le") in lowered for h in homes):
+        if not is_protected(file, allowed) and any(
+            h.encode() in lowered or h.encode("utf-16-le") in lowered for h in homes
+        ):
             problems.append(f"private_path: {file} contains this computer's home folder")
     return list(dict.fromkeys(problems))
 
@@ -236,7 +268,9 @@ def test_setup_violations(
         name = path.rsplit("/", 1)[-1]
         top = path.removeprefix("src/").split("/", 1)[0]
         what = ""
-        if is_protected(path, TEST_SETUP):
+        if is_protected(path, RUNS_WHEN_PUSHED):
+            what = "would run on GitHub as soon as it is pushed"
+        elif is_protected(path, TEST_SETUP):
             what = "decides how tests run"
         elif path in named:
             what = "is part of the test command"
@@ -248,6 +282,18 @@ def test_setup_violations(
         if what:
             problems.append(f"test_setup: {path} {what}")
     return problems
+
+
+def changed_tests_note(changes: Sequence[tuple[str, str]], limit: int = 5) -> str:
+    """One sentence about existing tests that the change edits or deletes, or ""."""
+    names = [path for status, path in changes if status != "A" and is_protected(path, TEST_FILES)]
+    if not names:
+        return ""
+    more = f" and {len(names) - limit} more" if len(names) > limit else ""
+    return (
+        f"Existing test files were changed: {', '.join(names[:limit])}{more}. "
+        "Check that they still test what they tested before."
+    )
 
 
 def leftover_note(paths: Sequence[str], limit: int = 5) -> str:

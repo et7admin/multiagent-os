@@ -12,6 +12,7 @@ from multiagent_factory.records import Question
 from multiagent_factory.runner import RunOptions, WorkRequest
 from multiagent_factory.statuses import Status, exit_code_for
 from tests.fakes import FakeEngine, FakeGitHub, passing_outcome, stage_json
+from tests.helpers import WORK_BRANCH
 from tests.rig import Rig, commit_branch, make_rig
 
 REQ = WorkRequest(request="add feature.txt")
@@ -276,7 +277,7 @@ def test_stage_visit_cap_is_loop_limit(factory_dir: Path, repo: Path) -> None:
         max_visits=2,
         claude=[stage_json("implement")],
         codex=[findings, findings, findings],
-        engine=FakeEngine([passing_outcome(branch="main")] * 5),
+        engine=FakeEngine([passing_outcome(branch=WORK_BRANCH)] * 5),
     )
     outcome = rig.runner.start(REQ, OPTS)
     assert outcome.status is Status.LOOP_LIMIT and outcome.exit_code == 70
@@ -293,7 +294,7 @@ def test_transition_cap_is_loop_limit(factory_dir: Path, repo: Path) -> None:
         max_transitions=4,
         claude=[stage_json("implement")],
         codex=[findings] * 5,
-        engine=FakeEngine([passing_outcome(branch="main")] * 5),
+        engine=FakeEngine([passing_outcome(branch=WORK_BRANCH)] * 5),
     )
     outcome = rig.runner.start(REQ, OPTS)
     assert outcome.status is Status.LOOP_LIMIT and "max_transitions = 4" in outcome.message

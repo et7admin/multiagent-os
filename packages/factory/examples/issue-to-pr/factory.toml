@@ -19,7 +19,12 @@ test_cmd = "python -m pytest -q"          # the gate: the factory runs this itse
 # test_timeout = 600                      # seconds for setup_cmd and for test_cmd
 # test_env = ["DATABASE_URL"]             # tests get no variables that look like secrets, except these
 # allow_test_setup = ["package.json"]     # files that decide how tests run may not change, except these
-protected = ["tests/**", ".github/**", "**/conftest.py"]   # builtin engine: existing files the agent may not edit
+# allow_private_data = ["tests/fake/**"]  # files that may hold text that looks like a key
+# builtin engine: existing files the agent may not edit
+protected = [
+  ".github/**", "**/conftest.py", "**/tests/**", "**/test/**", "**/__tests__/**",
+  "**/test_*.py", "**/*_test.*", "**/*.test.*", "**/*.spec.*",
+]
 
 [defaults]
 harness = "claude"                        # claude | codex | agy

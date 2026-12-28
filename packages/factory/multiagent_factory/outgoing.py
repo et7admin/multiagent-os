@@ -18,17 +18,23 @@ _GAP = "\u200b"  # zero-width space: invisible, but it stops GitHub from acting 
 #: Names of environment variables whose value should stay on this computer.
 SECRET_NAME = re.compile(
     r"TOKEN|SECRET|PASSW|PASSPHRASE|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL|_PAT$|_AUTH$"
-    r"|^SSH_AUTH_SOCK$|ASKPASS|CONNECTION_?STRING",
+    r"|_KEY$|_PASS$|_PWD$|^SSH_AUTH_SOCK$|ASKPASS|CONNECTION_?STRING",
     re.IGNORECASE,
 )
 _SECRET_VALUE = re.compile(
-    r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}"
+    r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|(?<![A-Za-z0-9_-])sk-(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{20,}"
+    r"|(?<![A-Za-z0-9])[sr]k_live_[A-Za-z0-9]{16,}"
     r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,}"
     r"|eyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----)?",
     re.DOTALL,
 )
-_URL_LOGIN = re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)")
+_URL_LOGIN = re.compile(
+    r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@(?!(?:localhost|127\.0\.0\.1|(?:[\w-]+\.)*example\.\w+)\b))"
+)
+_RANDOM = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9_+/=.-]{16,}")
+_SKIP_FOLDERS = frozenset({".git", ".factory", "node_modules", ".venv", "venv", "__pycache__"})
 _ASSIGNED = re.compile(
     r"(?P<name>[A-Za-z0-9_]*(?:password|passwd|secret|api_?key|access_?key|auth_token|_token)"
     r"[A-Za-z0-9_]*\s*[=:]\s*)(?P<value>[\"']?[^\s\"'`,;(){}<>]{8,}[\"']?)",
@@ -42,20 +48,42 @@ def looks_secret(value: str) -> bool:
     return bool(_SECRET_VALUE.search(value) or _URL_LOGIN.search(value))
 
 
+def hard_to_guess(value: str) -> bool:
+    """False for values such as ``postgres``, which also occur in ordinary text."""
+    mixed = any(c.isdigit() for c in value) and any(c.isalpha() for c in value)
+    return (mixed and len(value) >= 12) or (len(value) >= 20 and " " not in value)
+
+
+def _env_files(repo: Path, depth: int = 4) -> list[Path]:
+    """Every ``.env*`` file with real values, also in subfolders."""
+    found: list[Path] = []
+    for folder, below, files in os.walk(repo):
+        here = Path(folder)
+        below[:] = [b for b in below if b not in _SKIP_FOLDERS]
+        if len(here.relative_to(repo).parts) >= depth:
+            below.clear()
+        found += [
+            here / f
+            for f in files
+            if f.startswith(".env") and not f.endswith((".example", ".sample", ".template"))
+        ]
+    return sorted(found)
+
+
 def local_secrets(repo: Path) -> list[str]:
     """Secret values this computer holds: named environment variables and the repo's .env files."""
     values = {v for k, v in os.environ.items() if SECRET_NAME.search(k)}
-    for path in sorted(repo.glob(".env*")):
-        if not path.is_file() or path.name.endswith((".example", ".sample", ".template")):
-            continue
+    for path in _env_files(repo):
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
         for line in lines:
             name, sep, value = line.partition("=")
-            if sep and SECRET_NAME.search(name.strip()):
-                values.add(value.strip().strip("\"'"))
+            value = value.strip().strip("\"'")
+            random = _RANDOM.fullmatch(value) and (len(value) >= 24 or value.lower() != value)
+            if sep and (SECRET_NAME.search(name.strip()) or random):
+                values.add(value)
     return sorted((v for v in values if len(v) >= 8), key=len, reverse=True)
 
 

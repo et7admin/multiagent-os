@@ -233,24 +233,28 @@ def test_second_visit_continues_on_the_same_worktree(
         second.success and second.branch == first.branch and second.head_commit != first.head_commit
     )
     assert not any(c.name == "baseline tests" for c in second.checks)
-    assert git(repo, "rev-list", "--count", f"main..{second.branch}").strip() == "2"
+    assert git(repo, "rev-list", "--count", f"main..{second.branch}").strip() == "1"
 
 
 def test_commit_falls_back_to_a_neutral_identity_only_when_git_has_none(tmp_path: Path) -> None:
     ident_error = ProcResult(128, "", "fatal: unable to auto-detect email address", 0.0)
     ok = ProcResult(0, "", "", 0.0)
     staged = ProcResult(1, "", "", 0.0)  # "git diff --cached --quiet" exits 1 when it finds any
-    runner = ScriptedRunner([ok, ok, ok, staged, ident_error, ok])
+    runner = ScriptedRunner(
+        [ProcResult(0, "factory/x\n", "", 0.0), ok, ok, ok, ok, ok, staged, ident_error, ok]
+    )
     engine = BuiltinEngine(Git(runner, which=lambda _: "git"), runner)
-    engine._commit(tmp_path, "message")  # exercising the private helper keeps this test fast
+    engine._commit(
+        tmp_path, "message", "factory/x", "base"
+    )  # exercising the private helper keeps this test fast
     commit_calls = [c["argv"] for c in runner.calls if "commit" in c["argv"]]
     assert "user.email=factory@example.invalid" in commit_calls[1]
     assert "user.email=factory@example.invalid" not in commit_calls[0]
 
 
 def test_commit_does_nothing_when_the_tree_is_clean(tmp_path: Path) -> None:
-    runner = ScriptedRunner([ProcResult(0, "", "", 0.0)] * 4)
-    BuiltinEngine(Git(runner, which=lambda _: "git"), runner)._commit(tmp_path, "m")
+    runner = ScriptedRunner([ProcResult(0, "", "", 0.0)] * 8)
+    BuiltinEngine(Git(runner, which=lambda _: "git"), runner)._commit(tmp_path, "m", "b", "base")
     assert not [c for c in runner.calls if "commit" in c["argv"]]
 
 

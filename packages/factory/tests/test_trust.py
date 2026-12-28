@@ -15,7 +15,7 @@ from multiagent_factory.runner import RunOptions, WorkRequest, build_pr_body
 from multiagent_factory.statuses import Status
 from tests.fakes import Call, FakeEngine, FakeGitHub, passing_outcome, stage_json
 from tests.helpers import DEFAULT_STAGES, WORK_BRANCH, git, work_branch_sha
-from tests.rig import NO_PR_STAGES, Rig, make_rig
+from tests.rig import NO_PR_STAGES, Rig, commit_branch, make_rig
 from tests.test_cli import deps_for
 from tests.test_runner import ISSUE
 
@@ -119,13 +119,14 @@ def test_the_draft_shows_request_description_answers_and_questions(
 
 
 def test_nothing_is_pushed_when_the_branch_moved_after_the_tests(
-    factory_dir: Path, seed_repo: Path
+    factory_dir: Path, fresh_repo: Path
 ) -> None:
+    other = commit_branch(fresh_repo, "factory/tested", {"g.txt": "tested\n"})
     rig = make_rig(
         factory_dir,
-        seed_repo,
+        fresh_repo,
         stages=DEFAULT_STAGES,
-        engine=FakeEngine([passing_outcome(branch=WORK_BRANCH, head_commit="0" * 40)]),
+        engine=FakeEngine([passing_outcome(branch=WORK_BRANCH, head_commit=other)]),
         claude=[stage_json("implement")],
         codex=[stage_json("pr")],
         fake_push=True,

@@ -12,7 +12,7 @@ from multiagent_factory.records import CheckRecord
 from multiagent_factory.runner import RunOptions, WorkRequest, build_pr_body, push_argv
 from multiagent_factory.statuses import Status
 from tests.fakes import FakeEngine, FakeGitHub, passing_outcome, stage_json
-from tests.helpers import DEFAULT_STAGES, git
+from tests.helpers import DEFAULT_STAGES, git, work_branch_sha
 from tests.rig import Rig, commit_branch, make_rig
 
 REQ = WorkRequest(request="add f.txt")
@@ -54,7 +54,11 @@ def make_pr_rig(
     branch: str = BRANCH,
     **kwargs: object,
 ) -> Rig:
-    sha = commit_branch(repo, branch, {"f.txt": "hello\n"}) if branch != "main" else ""
+    sha = (
+        commit_branch(repo, branch, {"f.txt": "hello\n"})
+        if branch != "main"
+        else work_branch_sha(repo)
+    )
     return make_rig(
         factory_dir,
         repo,

@@ -19,6 +19,7 @@ from multiagent_factory import contract
 from multiagent_factory.blueprint import Stage
 from multiagent_factory.changes import (
     added_lines,
+    changed_tests_note,
     integrity_violations,
     is_leftover,
     parse_name_status,
@@ -46,6 +47,7 @@ from multiagent_factory.testrun import (
     fresh_copy,
     passed_tests,
     resolve,
+    use_the_copy,
 )
 from multiagent_factory.usage import make_invocation, usage_from_counts
 
@@ -191,6 +193,15 @@ def change_problems(
         else []
     )
 
+    commits = git.out(["rev-list", "--count", f"{base}..{head}"], path).strip()
+    if commits not in ("0", "1"):  # a key removed later is still in the history that gets pushed
+        added += added_lines(
+            git.out(
+                ["log", "-p", "-U0", "--no-color", "--no-ext-diff", "--format=", f"{base}..{head}"],
+                path,
+            )
+        )
+
     def read(commit: str, name: str) -> str | None:
         result = git.run(["show", f"{commit}:{name}"], path)
         return result.stdout if result.exit_code == 0 else None
@@ -204,7 +215,12 @@ def change_problems(
         read=read,
         allowed=config.allow_test_setup,
     )
-    problems += private_data(added, read_new_files(path, changes), local_secrets(config.repo_path))
+    problems += private_data(
+        added,
+        read_new_files(path, changes),
+        local_secrets(config.repo_path),
+        config.allow_private_data,
+    )
     return changes, problems
 
 
@@ -303,6 +319,7 @@ class TestGate:
     def _start(self, command: str, cwd: Path, cfg: FactoryConfig) -> ProcResult:
         try:
             ready = resolve(command, which=self._which, repo=cfg.repo_path, cwd=cwd)
+            ready = use_the_copy(ready, repo=cfg.repo_path, cwd=cwd, runner=self._runner)
             return self._runner(
                 ready.argv,
                 cwd=cwd,
@@ -613,7 +630,7 @@ class KitEngine:
         try:
             head = self._git.commit_sha(cfg.repo_path, f"refs/heads/{outcome.branch}")
             base = outcome.base_commit or self._git.commit_sha(cfg.repo_path, cfg.base_branch)
-            _, problems = change_problems(
+            changed, problems = change_problems(
                 self._git, cfg.repo_path, base, head, cfg, setup_only=True
             )
         except GitError as exc:
@@ -625,6 +642,8 @@ class KitEngine:
             outcome.success = False
             outcome.detail = problems[0]
             return
+        if note := changed_tests_note(changed):
+            outcome.not_verified.append(note)
         if not cfg.test_cmd.strip():
             outcome.not_verified.append(
                 "The factory did not repeat the tests: repository.test_cmd is not set."
@@ -711,12 +730,23 @@ class BuiltinEngine:
         self._git = git
         self._gate = TestGate(git, runner, which)
 
-    def _commit(self, wt: Path, message: str) -> tuple[list[str], list[str]]:
-        """Commit the change without machine-made files. Returns (left out, ignored by git).
+    def _commit(
+        self, wt: Path, message: str, branch: str, base: str
+    ) -> tuple[list[str], list[str]]:
+        """Make the change one commit on ``branch``. Returns (left out, ignored by git).
 
-        Uses the repo's identity, or a neutral one if unset.
+        One commit, because an earlier attempt may hold a key that was rejected, and a push sends
+        every commit. This also takes in commits that the builder made itself, wherever it made
+        them. Uses the repo's identity, or a neutral one if unset.
         """
         git = self._git
+        if git.run(["symbolic-ref", "-q", "--short", "HEAD"], wt).stdout.strip() != branch:
+            git.out(["checkout", "-q", "-B", branch], wt)
+        git.out(["reset", "-q", "--soft", base], wt)
+        staged = git.out(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"], wt)
+        made = [p for p in staged.split("\0") if p and is_leftover(p)]
+        if made:
+            git.out(["--literal-pathspecs", "rm", "-q", "--cached", "--", *made], wt)
         git.out(["add", "-u"], wt)
         listed = git.out(["ls-files", "--others", "--exclude-standard", "-z"], wt).split("\0")
         new = [p for p in listed if p]
@@ -896,10 +926,13 @@ class BuiltinEngine:
                 unfinished = f"your answer could not be read: {exc}"
             try:
                 left_out, hidden = self._commit(
-                    wt, f"factory: {req.run_id} attempt {visit}.{attempt}"
+                    wt,
+                    f"factory: {req.run_id} attempt {visit}.{attempt}",
+                    outcome.branch,
+                    base_commit,
                 )
                 head = git.commit_sha(wt, "HEAD")
-                _, violations = change_problems(git, wt, base_commit, head, cfg)
+                changed, violations = change_problems(git, wt, base_commit, head, cfg)
             except GitError as exc:
                 raise FactoryError(
                     Status.IMPLEMENT_FAILED,
@@ -943,6 +976,8 @@ class BuiltinEngine:
             if gate.exit_code == 0:
                 outcome.success = True
                 outcome.detail = f"passed on attempt {attempt}"
+                if note := changed_tests_note(changed):
+                    outcome.not_verified.append(note)
                 outcome.summary = summary
                 return outcome
             last_detail = "gate_failed"

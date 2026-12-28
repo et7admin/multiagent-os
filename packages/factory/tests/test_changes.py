@@ -88,11 +88,11 @@ def test_secrets_and_the_home_folder_never_enter_a_change() -> None:
     home = str(Path.home())
     added = [
         ("a.py", "KEY = '" + "AKIA" + "ABCDEFGHIJKLMNOP'"),
-        ("b.py", "value = 'local-secret-value'"),
+        ("b.py", "value = 'local-secret-value-1'"),
         ("c.py", f"path = r'{home}'"),
-        ("d.py", "fine = 1"),
+        ("d.py", "fine = 'postgres://localhost'  # see task-list-item-for-everyone-to-read-2"),
     ]
-    found = private_data(added, [("e.bin", home.encode())], ["local-secret-value"])
+    found = private_data(added, [("e.bin", home.encode())], ["local-secret-value-1", "postgres"])
     kinds = [row.split(":")[0] for row in found]
     assert kinds == ["secret", "secret", "private_path", "private_path"]
     assert "local-secret-value" not in " ".join(found) and home not in " ".join(found)
