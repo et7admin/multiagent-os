@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Protocol
 
 from multiagent_factory.proc import ProcResult, ProcRunner, run_process
+from multiagent_factory.testrun import agent_env
 from multiagent_factory.usage import Usage, agy_usage, claude_usage, codex_usage
 
 HarnessResult = ProcResult
@@ -165,7 +167,7 @@ class ClaudeHarness(_BaseHarness):
         writable: bool = False,
     ) -> HarnessResult:
         argv = self.build_argv(self._exe(), schema=schema, model=model, writable=writable)
-        return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout)
+        return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout, env=agent_env())
 
     def extract(self, result: HarnessResult) -> dict[str, object]:
         try:
@@ -176,6 +178,9 @@ class ClaudeHarness(_BaseHarness):
             raise OutputInvalid("claude output envelope is not a JSON object")
         if envelope.get("is_error") is True:
             raise HarnessError(f"claude reported an error: {envelope.get('result', 'no detail')}")
+        ended = envelope.get("subtype")
+        if isinstance(ended, str) and ended.startswith("error"):
+            raise HarnessError(f"claude stopped before it finished: {ended}")
         structured = envelope.get("structured_output")
         if isinstance(structured, dict):
             return structured
@@ -222,13 +227,20 @@ class CodexHarness(_BaseHarness):
         writable: bool = False,
     ) -> HarnessResult:
         exe = self._exe()
-        with tempfile.TemporaryDirectory(prefix="factory-schema-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="factory-", ignore_cleanup_errors=True) as tmp:
             schema_file: Path | None = None
             if schema is not None:
                 schema_file = Path(tmp) / "schema.json"
                 schema_file.write_text(json.dumps(schema), encoding="utf-8")
             argv = self.build_argv(exe, schema_file=schema_file, model=model, writable=writable)
-            return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout)
+            env = agent_env()
+            if sys.platform == "win32":
+                # Codex's Windows sandbox goes through the whole temporary folder before each
+                # command. With a full one that takes minutes, so it gets a folder of its own.
+                private = Path(tmp) / "temp"
+                private.mkdir()
+                env = agent_env({"TEMP": str(private), "TMP": str(private)})
+            return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout, env=env)
 
     def usage(self, result: HarnessResult) -> Usage:
         return codex_usage(result)
@@ -268,7 +280,7 @@ class AgyHarness(_BaseHarness):
         writable: bool = False,
     ) -> HarnessResult:
         argv = self.build_argv(self._exe(), schema=schema, model=model, writable=writable)
-        return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout)
+        return self._runner(argv, cwd=cwd, input_text=prompt, timeout=timeout, env=agent_env())
 
     def extract(self, result: HarnessResult) -> dict[str, object]:
         try:

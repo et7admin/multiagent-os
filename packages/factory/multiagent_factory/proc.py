@@ -8,11 +8,15 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import IO, Protocol
+
+WAIT_STEP = 0.5
+READER_GRACE = 10.0  # seconds to wait for the last output after a process ends
 
 
 class ProcessStartError(OSError):
@@ -53,7 +57,7 @@ def split_command(command: str) -> list[str]:
         return shlex.split(command)
 
 
-def kill_tree(proc: subprocess.Popen[str]) -> None:
+def kill_tree(proc: subprocess.Popen[bytes]) -> None:
     """Kill a process and all of its descendants."""
     if proc.poll() is not None:
         return
@@ -70,6 +74,52 @@ def kill_tree(proc: subprocess.Popen[str]) -> None:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
     with contextlib.suppress(OSError):
         proc.kill()
+
+
+class _Collector:
+    """Reads one output stream in the background, so nothing is lost when a process is killed."""
+
+    def __init__(self, stream: IO[bytes] | None) -> None:
+        self._parts: list[bytes] = []
+        self._stream = stream
+        self._thread = threading.Thread(target=self._read, daemon=True)
+        self._thread.start()
+
+    def _read(self) -> None:
+        if self._stream is None:
+            return
+        with contextlib.suppress(OSError, ValueError):
+            while chunk := os.read(self._stream.fileno(), 65536):
+                self._parts.append(chunk)
+            self._stream.close()
+
+    def text(self) -> str:
+        self._thread.join(READER_GRACE)
+        raw = b"".join(list(self._parts)).decode("utf-8", "replace")
+        return raw.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _feed(stream: IO[bytes] | None, text: str) -> None:
+    """Write the prompt in the background. A program may exit before reading all of it."""
+    if stream is None:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        stream.write(text.encode("utf-8", "replace"))
+    with contextlib.suppress(OSError, ValueError):
+        stream.close()
+
+
+def _wait(proc: subprocess.Popen[bytes], deadline: float | None) -> None:
+    """Wait in short steps: on Windows, Ctrl+C is only noticed between them."""
+    while True:
+        left = None if deadline is None else deadline - time.monotonic()
+        step = WAIT_STEP if left is None else max(0.0, min(WAIT_STEP, left))
+        try:
+            proc.wait(timeout=step)
+            return
+        except subprocess.TimeoutExpired:
+            if left is not None and left <= WAIT_STEP:
+                raise
 
 
 def run_process(
@@ -95,9 +145,6 @@ def run_process(
             stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             shell=False,
             creationflags=creationflags,
             start_new_session=sys.platform != "win32",
@@ -105,22 +152,26 @@ def run_process(
     except OSError as exc:
         raise ProcessStartError(f"cannot start {argv[0]!r}: {exc}") from exc
     timed_out = False
+    # Threads collect output as it arrives, so a killed process still leaves what it said. A
+    # program that outlives the kill can hold the pipes open: never wait for them without a limit.
+    out, err = _Collector(proc.stdout), _Collector(proc.stderr)
+    if input_text is not None:
+        threading.Thread(target=_feed, args=(proc.stdin, input_text), daemon=True).start()
     try:
-        stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
+        _wait(proc, None if timeout is None else started + timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
         kill_tree(proc)
-        try:
-            stdout, stderr = proc.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            stdout, stderr = "", "process output was lost after the timeout kill"
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=READER_GRACE)
     except BaseException:
         kill_tree(proc)
         raise
+    stdout, stderr = out.text(), err.text()
     return ProcResult(
         exit_code=proc.returncode if proc.returncode is not None else -1,
-        stdout=stdout or "",
-        stderr=stderr or "",
+        stdout=stdout,
+        stderr=stderr,
         duration=time.monotonic() - started,
         timed_out=timed_out,
     )

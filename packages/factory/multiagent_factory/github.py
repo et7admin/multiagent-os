@@ -5,6 +5,7 @@ Deliberately absent: merging, closing, force-pushing. The factory never merges.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 from collections.abc import Callable
@@ -14,6 +15,10 @@ from typing import Protocol
 from multiagent_factory.proc import ProcessStartError, ProcRunner, run_process
 
 GH_TIMEOUT = 120
+#: People GitHub says belong to the repository. Anyone at all can write to a public issue, and
+#: what they write would reach agents that run as you.
+TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+OWN_COMMENT = "**multiagent-factory** run"
 
 
 class GitHubError(Exception):
@@ -35,6 +40,9 @@ class Issue:
     state: str = "OPEN"
     labels: tuple[str, ...] = ()
     comments: tuple[str, ...] = field(default_factory=tuple)
+    author: str = ""
+    author_trusted: bool = False
+    comments_left_out: int = 0
 
 
 @dataclass(frozen=True)
@@ -123,10 +131,15 @@ class GhCli:
                 "--repo",
                 repo,
                 "--json",
-                "number,title,body,url,state,labels,comments",
+                "number,title,body,url,state,labels,comments,author",
             ]
         )
-        return _parse_issue(_json_object(out, "gh issue view"))
+        issue = _parse_issue(_json_object(out, "gh issue view"))
+        # `gh issue view` gives this for comments but not for the issue itself.
+        association = self._run(
+            ["api", f"repos/{repo}/issues/{number}", "--jq", ".author_association"]
+        )
+        return dataclasses.replace(issue, author_trusted=association.strip() in TRUSTED)
 
     def list_issues(self, repo: str, label: str, limit: int) -> list[Issue]:
         out = self._run(
@@ -242,6 +255,11 @@ def _json_object(text: str, what: str) -> dict[str, object]:
     return data
 
 
+def _login(row: dict[str, object]) -> str:
+    author = row.get("author")
+    return str(author.get("login") or "unknown") if isinstance(author, dict) else "unknown"
+
+
 def _parse_issue(row: dict[str, object]) -> Issue:
     number = row.get("number")
     title = row.get("title")
@@ -254,11 +272,16 @@ def _parse_issue(row: dict[str, object]) -> Issue:
         if isinstance(item, dict) and "name" in item
     )
     comments_raw = row.get("comments")
-    comments = tuple(
-        str(item.get("body", ""))
-        for item in (comments_raw if isinstance(comments_raw, list) else [])
-        if isinstance(item, dict)
-    )
+    comments: list[str] = []
+    left_out = 0
+    for item in comments_raw if isinstance(comments_raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        body = str(item.get("body", ""))
+        if item.get("authorAssociation") not in TRUSTED:
+            left_out += 1
+        elif not body.startswith(OWN_COMMENT):
+            comments.append(f"({_login(item)}) {body}")
     return Issue(
         number=number,
         title=title,
@@ -266,5 +289,7 @@ def _parse_issue(row: dict[str, object]) -> Issue:
         url=str(row.get("url") or ""),
         state=str(row.get("state") or "OPEN"),
         labels=labels,
-        comments=comments,
+        comments=tuple(comments),
+        author=_login(row),
+        comments_left_out=left_out,
     )

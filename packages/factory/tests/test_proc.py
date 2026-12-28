@@ -84,3 +84,9 @@ def test_split_command_without_shell() -> None:
     parts = split_command('tool --opt "two words"')
     assert parts == ["tool", "--opt", "two words"]
     assert split_command("") == []
+
+
+def test_a_timeout_keeps_what_the_program_said() -> None:
+    code = "import sys, time; print('halfway', flush=True); time.sleep(30)"
+    result = run_process([PY, *QUICK, "-c", code], timeout=1)
+    assert result.timed_out and result.stdout == "halfway\n"

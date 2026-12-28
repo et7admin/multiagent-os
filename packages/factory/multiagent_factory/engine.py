@@ -7,7 +7,6 @@ security sandbox: the agent runs with your user's permissions inside a git workt
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import time
 from collections.abc import Callable, Sequence
@@ -17,28 +16,39 @@ from typing import Protocol
 
 from multiagent_factory import contract
 from multiagent_factory.blueprint import Stage
+from multiagent_factory.changes import (
+    added_lines,
+    integrity_violations,
+    is_leftover,
+    parse_name_status,
+    private_data,
+    read_new_files,
+    test_setup_violations,
+)
 from multiagent_factory.config import FactoryConfig, Skill, Worker
 from multiagent_factory.harness import Harness, HarnessError, OutputInvalid
-from multiagent_factory.proc import (
-    ProcessStartError,
-    ProcResult,
-    ProcRunner,
-    run_process,
-    split_command,
+from multiagent_factory.outgoing import local_secrets
+from multiagent_factory.proc import ProcessStartError, ProcResult, ProcRunner, run_process
+from multiagent_factory.records import (
+    Answer,
+    CheckRecord,
+    Invocation,
+    Question,
+    StageEntry,
+    WorkItem,
 )
-from multiagent_factory.records import Answer, CheckRecord, Invocation, StageEntry, WorkItem
 from multiagent_factory.statuses import FactoryError, Status
+from multiagent_factory.testrun import (
+    CommandNotFound,
+    agent_env,
+    clean_env,
+    fresh_copy,
+    passed_tests,
+    resolve,
+)
 from multiagent_factory.usage import make_invocation, usage_from_counts
 
-FORBIDDEN_ADDED: tuple[str, ...] = (
-    "pytest.mark.skip",
-    "xfail",
-    "unittest.skip",
-    "# noqa",
-    "# type: ignore",
-)
 FEEDBACK_BYTES = 8 * 1024
-GATE_TIMEOUT = 600
 GIT_TIMEOUT = 120
 KIT_BINARY = "multiagent-kit"
 KIT_GOAL_LIMIT = 20_000
@@ -71,13 +81,20 @@ class Git:
         """True when ``git`` is on PATH."""
         return self._which("git") is not None
 
-    def run(self, args: Sequence[str], cwd: Path, *, timeout: int = GIT_TIMEOUT) -> ProcResult:
+    def run(
+        self,
+        args: Sequence[str],
+        cwd: Path,
+        *,
+        timeout: int = GIT_TIMEOUT,
+        input_text: str | None = None,
+    ) -> ProcResult:
         """Run git and return the raw result."""
         exe = self._which("git")
         if exe is None:
             raise GitError("git is not on PATH")
         try:
-            return self._runner([exe, *args], cwd=cwd, timeout=timeout)
+            return self._runner([exe, *args], cwd=cwd, timeout=timeout, input_text=input_text)
         except ProcessStartError as exc:
             raise GitError(str(exc)) from exc
 
@@ -99,8 +116,9 @@ class Git:
             return False
 
     def is_clean(self, path: Path) -> tuple[bool, str]:
-        """``(clean, detail)``; ignores the factory's own ``.factory/`` folder."""
-        out = self.out(["status", "--porcelain", "--", ".", ":(exclude).factory"], path)
+        """``(clean, detail)``; ignores the run records of the factory and the kit."""
+        ours = [":(exclude).factory", ":(exclude).multiagent-kit"]
+        out = self.out(["status", "--porcelain", "--", ".", *ours], path)
         return (not out.strip(), out.strip()[:500])
 
     def commit_sha(self, path: Path, rev: str) -> str:
@@ -136,31 +154,7 @@ class Git:
         return self.out(["diff", "--stat", "--no-color", f"{base}...{head}"], path).strip()
 
 
-# --------------------------------------------------------------------------- integrity
-
-
-def glob_to_regex(pattern: str) -> re.Pattern[str]:
-    """Translate a path glob (``*``, ``**``, ``?``) to a regex over ``/``-separated paths."""
-    out: list[str] = []
-    i = 0
-    while i < len(pattern):
-        ch = pattern[i]
-        if ch == "*":
-            if pattern.startswith("**/", i):
-                out.append("(?:.*/)?")
-                i += 3
-                continue
-            if pattern.startswith("**", i):
-                out.append(".*")
-                i += 2
-                continue
-            out.append("[^/]*")
-        elif ch == "?":
-            out.append("[^/]")
-        else:
-            out.append(re.escape(ch))
-        i += 1
-    return re.compile("^" + "".join(out) + "$")
+# --------------------------------------------------------------------------- commits
 
 
 NEUTRAL_IDENTITY: tuple[str, ...] = (
@@ -179,48 +173,38 @@ def _identity_missing(text: str) -> bool:
     )
 
 
-def is_protected(path: str, patterns: Sequence[str]) -> bool:
-    """True when ``path`` (repo-relative) matches any protected glob."""
-    normal = path.replace("\\", "/")
-    return any(glob_to_regex(p).match(normal) for p in patterns)
+def change_problems(
+    git: Git, path: Path, base: str, head: str, config: FactoryConfig, *, setup_only: bool = False
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """What a commit range changes, and every rule it breaks.
 
+    ``setup_only`` leaves out the rules that the kit enforces itself.
+    """
+    span = [base, head]
+    changes = parse_name_status(
+        git.out(["diff", "--name-status", "--no-renames", "-z", *span], path)
+    )
+    added = (
+        added_lines(git.out(["diff", "-U0", "--no-color", "--no-ext-diff", *span], path))
+        if changes
+        else []
+    )
 
-def parse_name_status(raw: str) -> list[tuple[str, str]]:
-    """Parse ``git diff --name-status -z`` output into ``(status, path)`` pairs."""
-    tokens = [t for t in raw.split("\0") if t != ""]
-    return [(tokens[i], tokens[i + 1]) for i in range(0, len(tokens) - 1, 2)]
+    def read(commit: str, name: str) -> str | None:
+        result = git.run(["show", f"{commit}:{name}"], path)
+        return result.stdout if result.exit_code == 0 else None
 
-
-def added_lines(diff_text: str) -> list[tuple[str, str]]:
-    """``(file, line)`` for each added line of a unified diff."""
-    rows: list[tuple[str, str]] = []
-    current = ""
-    for line in diff_text.splitlines():
-        if line.startswith("+++ "):
-            target = line[4:]
-            current = target[2:] if target.startswith("b/") else target
-        elif line.startswith("+") and not line.startswith("+++"):
-            rows.append((current, line[1:]))
-    return rows
-
-
-def integrity_violations(
-    changes: Sequence[tuple[str, str]],
-    added: Sequence[tuple[str, str]],
-    protected: Sequence[str],
-) -> list[str]:
-    """Rules of the gate: no empty diff, no edits to pre-existing protected files, no skip markers."""
-    problems: list[str] = []
-    if not changes:
-        return ["empty_diff: the attempt changed nothing"]
-    for status, path in changes:
-        if status != "A" and is_protected(path, protected):
-            problems.append(f"protected_path: {path} already existed and matches a protected glob")
-    for file, text in added:
-        for marker in FORBIDDEN_ADDED:
-            if marker in text:
-                problems.append(f"skip_marker: {file} adds a line containing {marker!r}")
-    return problems
+    problems = [] if setup_only else integrity_violations(changes, added, config.protected)
+    problems += test_setup_violations(
+        changes,
+        test_cmd=config.test_cmd,
+        base=base,
+        head=head,
+        read=read,
+        allowed=config.allow_test_setup,
+    )
+    problems += private_data(added, read_new_files(path, changes), local_secrets(config.repo_path))
+    return changes, problems
 
 
 # --------------------------------------------------------------------------- engine API
@@ -270,6 +254,8 @@ class EngineOutcome:
     checks: list[CheckRecord] = field(default_factory=list)
     review_notes: list[str] = field(default_factory=list)
     not_verified: list[str] = field(default_factory=list)
+    questions: list[Question] = field(default_factory=list)  # asked by the builder
+    left_out: list[str] = field(default_factory=list)  # machine-made files kept out
     invocations: list[Invocation] = field(default_factory=list)
 
 
@@ -296,7 +282,101 @@ def make_engine(
     """Build the engine named by ``implement.engine``."""
     if config.engine == "kit":
         return KitEngine(runner=runner, which=which)
-    return BuiltinEngine(git=Git(runner, which), runner=runner)
+    return BuiltinEngine(git=Git(runner, which), runner=runner, which=which)
+
+
+# --------------------------------------------------------------------------- the test gate
+
+#: "Not executable" and "not found", from a shell and from Windows' cmd.
+CANNOT_START = frozenset({126, 127, 9009})
+
+
+class TestGate:
+    """Runs the project's tests the same way for every engine."""
+
+    def __init__(self, git: Git, runner: ProcRunner, which: Callable[[str], str | None]) -> None:
+        self._git = git
+        self._runner = runner
+        self._which = which
+
+    def _start(self, command: str, cwd: Path, cfg: FactoryConfig) -> ProcResult:
+        try:
+            ready = resolve(command, which=self._which, repo=cfg.repo_path, cwd=cwd)
+            return self._runner(
+                ready.argv,
+                cwd=cwd,
+                timeout=cfg.test_timeout,
+                env=clean_env(cfg.test_env, ready.env),
+            )
+        except (CommandNotFound, ProcessStartError) as exc:
+            raise FactoryError(
+                Status.PREFLIGHT_FAILED, f"command {command!r} cannot be started: {exc}"
+            ) from exc
+
+    def setup(self, cwd: Path, cfg: FactoryConfig, log: Path) -> CheckRecord | None:
+        """Run ``repository.setup_cmd``, for example ``npm ci``. None when there is none."""
+        if not cfg.setup_cmd.strip():
+            return None
+        return self._record("setup", cfg.setup_cmd, self._start(cfg.setup_cmd, cwd, cfg), cfg, log)
+
+    def tests(self, cwd: Path, cfg: FactoryConfig, label: str, log: Path) -> CheckRecord:
+        """Run ``repository.test_cmd`` in ``cwd``."""
+        return self._record(label, cfg.test_cmd, self._start(cfg.test_cmd, cwd, cfg), cfg, log)
+
+    @staticmethod
+    def _record(
+        label: str, command: str, result: ProcResult, cfg: FactoryConfig, log: Path
+    ) -> CheckRecord:
+        text = result.stdout + (("\n" + result.stderr) if result.stderr else "")
+        if result.timed_out:
+            text += f"\n[factory] the command timed out after {cfg.test_timeout}s and was killed\n"
+        log.write_text(text, encoding="utf-8", newline="\n")
+        code = -1 if result.timed_out else result.exit_code
+        return CheckRecord(label, command, code, result.duration, log.name)
+
+    def on_fresh_copy(
+        self, cfg: FactoryConfig, commit: str, label: str, log: Path, before: int | None
+    ) -> CheckRecord:
+        """Test a clean checkout of exactly ``commit``: what is delivered, and nothing else.
+
+        ``before`` is how many tests passed on the untouched code. Fewer now means that the exit
+        code does not cover the tests it used to, so the check fails even when it is 0.
+        """
+        folder = log.parent / "fresh"
+        try:
+            with fresh_copy(self._git, cfg.repo_path, commit, folder) as copy:
+                ready = self.setup(copy, cfg, log.with_name(log.stem + "-setup.txt"))
+                if ready is not None and ready.exit_code != 0:
+                    ready.note = f"fresh copy of {commit[:8]}"
+                    return ready
+                record = self.tests(copy, cfg, label, log)
+        except GitError as exc:
+            raise FactoryError(
+                Status.IMPLEMENT_FAILED,
+                f"cannot make a fresh copy to test: {exc} {exc.detail}".strip(),
+            ) from exc
+        after = passed_tests(log.read_text(encoding="utf-8", errors="replace"))
+        record.note = f"fresh copy of {commit[:8]}"
+        if after is not None:
+            record.note += f", {after} passed" + (
+                f" ({before} before)" if before is not None else ""
+            )
+        if record.exit_code == 0 and before and (after is None or after < before):
+            seen = "no count of passed tests" if after is None else f"only {after} passed"
+            record.exit_code = 1
+            record.note += "; the command exited 0 without running every earlier test"
+            with log.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(
+                    f"\n[factory] {before} tests passed before this change, but this run shows "
+                    f"{seen}. Exit code 0 is not accepted.\n"
+                )
+        return record
+
+
+def failure_reason(result: ProcResult, limit: int = 300) -> str:
+    """The last thing a program said, for an error message."""
+    said = result.stderr.strip() or result.stdout.strip()
+    return " ".join(said.split())[-limit:] or "it said nothing"
 
 
 # --------------------------------------------------------------------------- kit adapter
@@ -369,6 +449,23 @@ def _number(value: object, default: float = 0.0) -> float:
     return default
 
 
+def _kit_reason(record: dict[str, object]) -> str:
+    """Why the kit stopped, from its record."""
+    attempts = record.get("attempts")
+    last = _as_dict(attempts[-1]) if isinstance(attempts, list) and attempts else {}
+    gate = _as_dict(last.get("gate"))
+    violations = gate.get("integrity_violations")
+    if isinstance(violations, list) and violations:
+        return "; ".join(str(v) for v in violations[:3])
+    if isinstance(gate.get("exit_code"), int) and gate["exit_code"] != 0:
+        return f"the tests exited {gate['exit_code']}"
+    for turn in last.values():
+        denied = _as_dict(turn).get("denied_actions")
+        if isinstance(denied, list) and denied:
+            return f"the agent was denied: {str(denied[0])[:200]}"
+    return ""
+
+
 def _kit_invocations(record: dict[str, object], req: EngineRequest) -> list[Invocation]:
     """The kit's own agent calls. The kit records tokens but no model names."""
     calls: list[tuple[str, str, str, dict[str, object]]] = []
@@ -412,6 +509,8 @@ class KitEngine:
         self._runner = runner
         self._which = which
         self._binary = binary
+        self._git = Git(runner, which)
+        self._gate = TestGate(self._git, runner, which)
 
     def build_argv(self, exe: str, req: EngineRequest) -> list[str]:
         """The exact kit command line (exposed for tests)."""
@@ -450,7 +549,7 @@ class KitEngine:
         (req.run_dir / "kit-goal.md").write_text(_kit_goal(req), encoding="utf-8", newline="\n")
         outer = cfg.timeout * cfg.max_attempts + 900
         try:
-            result = self._runner(argv, cwd=cfg.repo_path, timeout=outer)
+            result = self._runner(argv, cwd=cfg.repo_path, timeout=outer, env=agent_env())
         except ProcessStartError as exc:
             raise FactoryError(Status.PREFLIGHT_FAILED, str(exc)) from exc
         base = f"stages/{req.seq:02d}-{req.stage.name}"
@@ -459,7 +558,10 @@ class KitEngine:
         (folder / "kit-stdout.txt").write_text(result.stdout, encoding="utf-8", newline="\n")
         (folder / "kit-stderr.txt").write_text(result.stderr, encoding="utf-8", newline="\n")
         if result.timed_out:
-            raise FactoryError(Status.WORKER_FAILED, f"multiagent-kit timed out after {outer}s")
+            raise FactoryError(
+                Status.WORKER_FAILED,
+                f"multiagent-kit timed out after {outer}s; its last words: {failure_reason(result)}",
+            )
         try:
             summary = parse_kit_summary(result.stdout)
         except KitOutputError as exc:
@@ -477,7 +579,9 @@ class KitEngine:
         if summary.status not in KIT_SUCCESS:
             outcome.success = False
             outcome.detail = f"kit:{summary.status}"
-            outcome.summary = f"multiagent-kit finished with status {summary.status}"
+            outcome.summary = f"multiagent-kit finished with status {summary.status}: " + (
+                _kit_reason(record or {}) or failure_reason(result)
+            )
             return outcome
         outcome.success = True
         outcome.detail = f"kit:{summary.status}"
@@ -486,7 +590,41 @@ class KitEngine:
             outcome.not_verified.append(
                 "The kit skipped its independent review (passed_unreviewed)."
             )
+        self._confirm(req, outcome)
         return outcome
+
+    def _confirm(self, req: EngineRequest, outcome: EngineOutcome) -> None:
+        """Check the kit's branch the way the factory checks its own: rules, then a fresh copy."""
+        cfg = req.config
+        try:
+            head = self._git.commit_sha(cfg.repo_path, f"refs/heads/{outcome.branch}")
+            base = outcome.base_commit or self._git.commit_sha(cfg.repo_path, cfg.base_branch)
+            _, problems = change_problems(
+                self._git, cfg.repo_path, base, head, cfg, setup_only=True
+            )
+        except GitError as exc:
+            outcome.success = False
+            outcome.detail = f"kit_branch_unreadable: {exc}"
+            return
+        outcome.head_commit, outcome.base_commit = head, base
+        if problems:
+            outcome.success = False
+            outcome.detail = problems[0]
+            return
+        if not cfg.test_cmd.strip():
+            outcome.not_verified.append(
+                "The factory did not repeat the tests: repository.test_cmd is not set."
+            )
+            return
+        folder = req.run_dir / "implement"
+        folder.mkdir(parents=True, exist_ok=True)
+        check = self._gate.on_fresh_copy(
+            cfg, head, "gate tests (factory)", folder / f"{req.seq:02d}-kit-gate.txt", None
+        )
+        outcome.checks.append(check)
+        if check.exit_code != 0:
+            outcome.success = False
+            outcome.detail = "the kit passed, but the tests fail on a fresh copy of its branch"
 
     @staticmethod
     def _outcome_from_record(
@@ -548,57 +686,71 @@ class KitEngine:
 
 
 class BuiltinEngine:
-    """Worktree + baseline + implementer + integrity checks + test gate + bounded retries."""
+    """Worktree + baseline + implementer + change rules + fresh-copy test gate + retries."""
 
-    def __init__(self, git: Git, runner: ProcRunner = run_process) -> None:
+    def __init__(
+        self,
+        git: Git,
+        runner: ProcRunner = run_process,
+        which: Callable[[str], str | None] = shutil.which,
+    ) -> None:
         self._git = git
-        self._runner = runner
+        self._gate = TestGate(git, runner, which)
 
-    def _run_tests(self, cwd: Path, test_cmd: str, label: str, log: Path) -> CheckRecord:
-        argv = split_command(test_cmd)
-        if not argv:
-            raise FactoryError(Status.PREFLIGHT_FAILED, "repository.test_cmd is empty")
-        try:
-            result = self._runner(argv, cwd=cwd, timeout=GATE_TIMEOUT)
-        except ProcessStartError as exc:
-            raise FactoryError(
-                Status.PREFLIGHT_FAILED, f"test command cannot be started: {exc}"
-            ) from exc
-        text = result.stdout + (("\n" + result.stderr) if result.stderr else "")
-        if result.timed_out:
-            text += f"\n[factory] test command timed out after {GATE_TIMEOUT}s and was killed\n"
-        log.write_text(text, encoding="utf-8", newline="\n")
-        code = -1 if result.timed_out else result.exit_code
-        return CheckRecord(label, test_cmd, code, result.duration, log.name)
+    def _commit(self, wt: Path, message: str) -> tuple[list[str], list[str]]:
+        """Commit the change without machine-made files. Returns (left out, ignored by git).
 
-    def _commit(self, wt: Path, message: str) -> None:
-        """Stage everything and commit it. Uses the repo's identity, or a neutral one if unset."""
-        self._git.out(["add", "-A"], wt)
-        if not self._git.out(["status", "--porcelain"], wt).strip():
-            return
-        result = self._git.run(["commit", "-q", "-m", message], wt)
+        Uses the repo's identity, or a neutral one if unset.
+        """
+        git = self._git
+        git.out(["add", "-u"], wt)
+        listed = git.out(["ls-files", "--others", "--exclude-standard", "-z"], wt).split("\0")
+        new = [p for p in listed if p]
+        wanted = [p for p in new if not is_leftover(p)]
+        if wanted:
+            added = git.run(
+                ["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                wt,
+                input_text="\0".join(wanted),
+            )
+            if added.exit_code != 0:
+                raise GitError("git add failed", detail=added.stderr.strip())
+        ignored = git.out(
+            ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], wt
+        ).split("\0")
+        hidden = [p for p in ignored if p and not is_leftover(p + "x" if p.endswith("/") else p)]
+        left_out = [p for p in new if is_leftover(p)]
+        if git.run(["diff", "--cached", "--quiet"], wt).exit_code == 0:
+            return left_out, hidden
+        result = git.run(["commit", "-q", "-m", message], wt)
         if result.exit_code != 0 and _identity_missing(result.stderr + result.stdout):
-            result = self._git.run([*NEUTRAL_IDENTITY, "commit", "-q", "-m", message], wt)
+            result = git.run([*NEUTRAL_IDENTITY, "commit", "-q", "-m", message], wt)
         if result.exit_code != 0:
             raise GitError("git commit failed", detail=(result.stderr or result.stdout).strip())
+        return left_out, hidden
+
+    def _open_worktree(self, req: EngineRequest) -> tuple[Path, str, str, bool]:
+        """``(worktree, branch, base commit, untouched)``, reusing what an interrupted try left."""
+        git, repo = self._git, req.config.repo_path
+        if req.previous and Path(req.previous.worktree).is_dir():
+            return Path(req.previous.worktree), req.previous.branch, req.previous.base_commit, False
+        base = git.commit_sha(repo, req.config.base_branch)
+        branch = f"factory/{req.run_id}"
+        wt = req.run_dir / "worktree"
+        if git.branch_exists(repo, branch):
+            base = git.out(["merge-base", base, branch], repo).strip()
+            if not (wt / ".git").exists():
+                git.run(["worktree", "prune"], repo)
+                git.out(["worktree", "add", "-q", str(wt), branch], repo)
+            return wt, branch, base, False
+        git.out(["worktree", "add", "-q", "-b", branch, str(wt), base], repo)
+        return wt, branch, base, True
 
     def implement(self, req: EngineRequest) -> EngineOutcome:
-        cfg = req.config
-        repo = cfg.repo_path
-        git = self._git
         artifacts = req.run_dir / "implement"
         artifacts.mkdir(parents=True, exist_ok=True)
         try:
-            if req.previous and Path(req.previous.worktree).is_dir():
-                wt = Path(req.previous.worktree)
-                branch, base_commit = req.previous.branch, req.previous.base_commit
-                fresh = False
-            else:
-                base_commit = git.commit_sha(repo, cfg.base_branch)
-                branch = f"factory/{req.run_id}"
-                wt = req.run_dir / "worktree"
-                git.out(["worktree", "add", "-q", "-b", branch, str(wt), base_commit], repo)
-                fresh = True
+            wt, branch, base_commit, untouched = self._open_worktree(req)
         except GitError as exc:
             raise FactoryError(
                 Status.PREFLIGHT_FAILED, f"cannot create the worktree: {exc} {exc.detail}".strip()
@@ -613,16 +765,24 @@ class BuiltinEngine:
             record=str(artifacts),
         )
         try:
-            return self._attempts(req, outcome, wt, artifacts, fresh=fresh)
+            return self._attempts(req, outcome, wt, artifacts, untouched=untouched)
         except FactoryError as exc:
             raise EngineStopped(exc.status, exc.message, outcome) from exc
+        except KeyboardInterrupt as exc:
+            raise EngineStopped(Status.INTERRUPTED, "stopped by the user", outcome) from exc
         except (HarnessError, ProcessStartError) as exc:
             raise EngineStopped(
                 Status.WORKER_FAILED, f"implementer could not run: {exc}", outcome
             ) from exc
 
     def _attempts(
-        self, req: EngineRequest, outcome: EngineOutcome, wt: Path, artifacts: Path, *, fresh: bool
+        self,
+        req: EngineRequest,
+        outcome: EngineOutcome,
+        wt: Path,
+        artifacts: Path,
+        *,
+        untouched: bool,
     ) -> EngineOutcome:
         """Attempt, check and retry with feedback, filling in ``outcome`` as evidence arrives."""
         cfg = req.config
@@ -630,12 +790,32 @@ class BuiltinEngine:
         base_commit = outcome.base_commit
         checks = outcome.checks
         visit = req.seq
-        if fresh:
-            checks.append(
-                self._run_tests(
-                    wt, cfg.test_cmd, "baseline tests", artifacts / f"{visit:02d}-baseline.txt"
-                )
+        baseline = artifacts / "baseline.txt"
+        if req.previous is None or not baseline.is_file():
+            ready = self._gate.setup(wt, cfg, artifacts / f"{visit:02d}-setup.txt")
+            if ready is not None:
+                checks.append(ready)
+                if ready.exit_code != 0:
+                    raise FactoryError(
+                        Status.PREFLIGHT_FAILED,
+                        f"repository.setup_cmd exited {ready.exit_code} on the untouched code; "
+                        f"see {ready.log}",
+                    )
+            first = (
+                self._gate.tests(wt, cfg, "baseline tests", baseline)
+                if untouched
+                else self._gate.on_fresh_copy(cfg, base_commit, "baseline tests", baseline, None)
             )
+            checks.append(first)
+            if first.exit_code in CANNOT_START:
+                raise FactoryError(
+                    Status.PREFLIGHT_FAILED,
+                    f"repository.test_cmd exited {first.exit_code} on the untouched code, which "
+                    f"means a program was not found; see {first.log}",
+                )
+        before = None
+        if baseline.is_file():
+            before = passed_tests(baseline.read_text(encoding="utf-8", errors="replace"))
         feedback = req.notice
         last_detail = "gate_failed"
         summary = ""
@@ -682,79 +862,97 @@ class BuiltinEngine:
             if result.timed_out:
                 raise FactoryError(
                     Status.WORKER_FAILED,
-                    f"implementer ({req.harness.name}) timed out after {cfg.timeout}s",
+                    f"implementer ({req.harness.name}) timed out after {cfg.timeout}s "
+                    f"(defaults.timeout); its last words: {failure_reason(result)}",
                 )
             if result.exit_code != 0:
                 raise FactoryError(
                     Status.WORKER_FAILED,
                     f"implementer ({req.harness.name}) exited {result.exit_code}: "
-                    f"{result.stderr.strip()[:300]}",
+                    f"{failure_reason(result)}",
                 )
+            unfinished = ""
             try:
-                summary = contract.parse_stage_result(req.harness.extract(result)).summary
-            except OutputInvalid:
-                summary = f"(implementer output was not parseable; raw tail) {result.stdout.strip()[-300:]}"
+                answer = contract.parse_stage_result(req.harness.extract(result))
+                summary, outcome.questions = answer.summary, answer.questions
+                if answer.route not in {r.to for r in req.stage.routes}:
+                    unfinished = "you did not choose the route that means the work is finished"
+            except OutputInvalid as exc:
+                summary = "(the implementer's answer could not be read)"
+                unfinished = f"your answer could not be read: {exc}"
             try:
-                self._commit(wt, f"factory: {req.run_id} attempt {visit}.{attempt}")
-                changes = parse_name_status(
-                    git.out(
-                        ["diff", "--name-status", "--no-renames", "-z", base_commit, "HEAD"], wt
-                    )
+                left_out, hidden = self._commit(
+                    wt, f"factory: {req.run_id} attempt {visit}.{attempt}"
                 )
-                added = (
-                    added_lines(
-                        git.out(
-                            ["diff", "-U0", "--no-color", "--no-ext-diff", base_commit, "HEAD"], wt
-                        )
-                    )
-                    if changes
-                    else []
-                )
+                head = git.commit_sha(wt, "HEAD")
+                _, violations = change_problems(git, wt, base_commit, head, cfg)
             except GitError as exc:
                 raise FactoryError(
                     Status.IMPLEMENT_FAILED,
                     f"git failed while committing the attempt: {exc} {exc.detail}",
                 ) from exc
-            violations = integrity_violations(changes, added, cfg.protected)
-            if violations:
-                last_detail = violations[0].split(":", 1)[0]
+            outcome.left_out = left_out
+            outcome.head_commit = head
+            if violations or unfinished:
+                rejected = list(violations)
+                if unfinished:
+                    rejected.append(f"unfinished: {unfinished}")
+                last_detail = rejected[0].split(":", 1)[0]
+                outcome.detail = rejected[0]
                 feedback = (
                     "# Previous attempt was rejected by the factory\n"
-                    + "\n".join(f"- {v}" for v in violations)
-                    + "\nFix this. Do not edit protected files, do not add skip markers, "
-                    "and make a real change."
+                    + "\n".join(f"- {v}" for v in rejected)
+                    + "\nFix this. Do not edit protected files or files that decide how tests run, "
+                    "do not add skip markers, and make a real change. Your earlier edits are still "
+                    "in the working tree. If the work cannot be done within these rules, set "
+                    '"route" to "" and say why in "questions".'
                 )
                 checks.append(
                     CheckRecord(
-                        f"integrity (attempt {attempt})",
+                        f"change rules (attempt {attempt})",
                         "diff rules",
                         1,
                         time.monotonic() - started,
                         "",
+                        "; ".join(rejected)[:300],
                     )
                 )
                 continue
-            try:
-                head = git.commit_sha(wt, "HEAD")
-            except GitError as exc:
-                raise FactoryError(Status.IMPLEMENT_FAILED, f"cannot resolve HEAD: {exc}") from exc
-            gate = self._run_tests(
-                wt, cfg.test_cmd, f"gate tests (attempt {attempt})", artifacts / f"{tag}-gate.txt"
+            gate = self._gate.on_fresh_copy(
+                cfg,
+                head,
+                f"gate tests (attempt {attempt})",
+                artifacts / f"{tag}-gate.txt",
+                before,
             )
             checks.append(gate)
             if gate.exit_code == 0:
                 outcome.success = True
                 outcome.detail = f"passed on attempt {attempt}"
                 outcome.summary = summary
-                outcome.head_commit = head
                 return outcome
             last_detail = "gate_failed"
-            log = (artifacts / f"{tag}-gate.txt").read_text(encoding="utf-8", errors="replace")
+            log = (artifacts / gate.log).read_text(encoding="utf-8", errors="replace")
+            last_line = next((ln for ln in reversed(log.splitlines()) if ln.strip()), "no output")
+            outcome.detail = (
+                f"gate_failed: {gate.note}; the tests ended with: {last_line.strip()[:200]}"
+            )
             feedback = (
                 "# Previous attempt failed the test gate\n"
-                f"Command `{cfg.test_cmd}` exited {gate.exit_code}. Last output:\n"
+                f"The factory ran `{gate.command}` on a fresh copy of the files you changed. It "
+                f"exited {gate.exit_code}."
+                + (
+                    " Git ignores these files in your folder, so they are not part of the change: "
+                    + ", ".join(hidden[:10])
+                    + "."
+                    if hidden
+                    else ""
+                )
+                + " Last output:\n"
                 + contract.untrusted("test-output", contract.tail_bytes(log, FEEDBACK_BYTES))
             )
-        outcome.detail = f"{last_detail} after {cfg.max_attempts} attempts"
+        reason = outcome.detail.partition(": ")[2]
+        why = f" ({reason})" if reason else ""
+        outcome.detail = f"{last_detail} after {cfg.max_attempts} attempts{why}"
         outcome.summary = summary
         return outcome

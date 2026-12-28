@@ -447,6 +447,8 @@ ISSUE = Issue(
     state="OPEN",
     labels=("factory:test",),
     comments=("it matters",),
+    author="ann",
+    author_trusted=True,
 )
 
 

@@ -15,6 +15,10 @@ path = "."                                # local checkout the factory works in
 github = "owner/name"                     # your GitHub repo, used by gh for issues and PRs (replace me)
 base_branch = "main"
 test_cmd = "python -m pytest -q"          # the gate: the factory runs this itself and trusts its exit code
+# setup_cmd = "npm ci"                    # prepares each fresh copy before its tests, if they need it
+# test_timeout = 600                      # seconds for setup_cmd and for test_cmd
+# test_env = ["DATABASE_URL"]             # tests get no variables that look like secrets, except these
+# allow_test_setup = ["package.json"]     # files that decide how tests run may not change, except these
 protected = ["tests/**", ".github/**", "**/conftest.py"]   # builtin engine: existing files the agent may not edit
 
 [defaults]
@@ -23,7 +27,7 @@ timeout = 1800                            # seconds per worker invocation
 publish = false                           # true lets runs push and open PRs without --publish
 
 [implement]
-engine = "builtin"                        # builtin works today; "kit" needs multiagent-kit on PATH
+engine = "builtin"                        # "kit" is experimental and needs multiagent-kit on PATH
 reviewer = "codex"                        # must be a different model family from the implementer
 max_attempts = 3
 

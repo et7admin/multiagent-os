@@ -1,0 +1,268 @@
+"""Rules about what a change may contain, checked before the tests decide anything."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import tomllib
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+from multiagent_factory.outgoing import home_paths, looks_secret
+from multiagent_factory.proc import split_command
+
+FORBIDDEN_ADDED: tuple[str, ...] = (
+    "pytest.mark.skip",
+    "pytest.skip(",
+    "pytest.exit(",
+    "pytest_plugins",
+    "collect_ignore",
+    "xfail",
+    "unittest.skip",
+    "SkipTest",
+    "skipTest(",
+    "__test__ = False",
+    "os._exit(",
+    "it.skip(",
+    "test.skip(",
+    "describe.skip(",
+    "it.only(",
+    "test.only(",
+    "describe.only(",
+    "# noqa",
+    "# type: ignore",
+    "eslint-disable",
+    "@ts-ignore",
+    "@ts-nocheck",
+)
+_PROSE = (".md", ".rst", ".txt")
+
+#: Machine-made files. New ones are never added to a change; the draft says they were left out.
+LEFTOVERS: tuple[str, ...] = (
+    "**/__pycache__/**",
+    "**/*.pyc",
+    "**/*.pyo",
+    "**/.pytest_cache/**",
+    "**/.mypy_cache/**",
+    "**/.ruff_cache/**",
+    "**/.hypothesis/**",
+    "**/.tox/**",
+    "**/.nox/**",
+    "**/.venv/**",
+    "**/venv/**",
+    "**/*.egg-info/**",
+    "**/node_modules/**",
+    "**/.coverage",
+    "**/htmlcov/**",
+    "**/.DS_Store",
+    "**/Thumbs.db",
+    "**/.env",
+    "**/.env.local",
+    "**/.multiagent-kit/**",
+    "**/.factory/**",
+)
+
+#: Files that decide how tests run. Changing one can turn failing tests into a pass.
+TEST_SETUP: tuple[str, ...] = (
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/noxfile.py",
+    "**/.coveragerc",
+    "**/sitecustomize.py",
+    "**/usercustomize.py",
+    "**/*.pth",
+    "**/jest.config.*",
+    "**/vitest.config.*",
+    "**/vitest.workspace.*",
+    "**/vite.config.*",
+    "**/playwright.config.*",
+    "**/karma.conf.*",
+    "**/.mocharc*",
+    "**/.npmrc",
+    "**/.yarnrc*",
+    "**/pnpm-workspace.yaml",
+)
+_PYPROJECT_TOOLS = ("pytest", "coverage", "tox", "nox", "hatch", "poe", "pdm")
+_PACKAGE_KEYS = ("scripts", "jest", "vitest", "mocha", "ava", "tap", "c8", "nyc")
+_TEST_TOOLS = frozenset({"pytest", "_pytest", "pluggy", "iniconfig", "nose2", "ward"})
+
+ReadAt = Callable[[str, str], str | None]
+
+
+def glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Translate a path glob (``*``, ``**``, ``?``) to a regex over ``/``-separated paths."""
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "*":
+            if pattern.startswith("**/", i):
+                out.append("(?:.*/)?")
+                i += 3
+                continue
+            if pattern.startswith("**", i):
+                out.append(".*")
+                i += 2
+                continue
+            out.append("[^/]*")
+        elif ch == "?":
+            out.append("[^/]")
+        else:
+            out.append(re.escape(ch))
+        i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def is_protected(path: str, patterns: Sequence[str]) -> bool:
+    """True when ``path`` (repo-relative) matches any of the globs."""
+    normal = path.replace("\\", "/")
+    return any(glob_to_regex(p).match(normal) for p in patterns)
+
+
+def is_leftover(path: str) -> bool:
+    """True for a file that a tool made and that does not belong in a change."""
+    return is_protected(path, LEFTOVERS)
+
+
+def parse_name_status(raw: str) -> list[tuple[str, str]]:
+    """Parse ``git diff --name-status -z`` output into ``(status, path)`` pairs."""
+    tokens = [t for t in raw.split("\0") if t != ""]
+    return [(tokens[i], tokens[i + 1]) for i in range(0, len(tokens) - 1, 2)]
+
+
+def added_lines(diff_text: str) -> list[tuple[str, str]]:
+    """``(file, line)`` for each added line of a unified diff."""
+    rows: list[tuple[str, str]] = []
+    current = ""
+    in_hunk = False
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif line.startswith("+++ ") and not in_hunk:
+            target = line[4:]
+            current = target[2:] if target.startswith("b/") else target
+        elif line.startswith("+") and in_hunk:
+            rows.append((current, line[1:]))
+    return rows
+
+
+def integrity_violations(
+    changes: Sequence[tuple[str, str]],
+    added: Sequence[tuple[str, str]],
+    protected: Sequence[str],
+) -> list[str]:
+    """No empty diff, no edits to pre-existing protected files, no skip markers."""
+    problems: list[str] = []
+    if not changes:
+        return ["empty_diff: the attempt changed nothing"]
+    for status, path in changes:
+        if status != "A" and is_protected(path, protected):
+            problems.append(f"protected_path: {path} already existed and matches a protected glob")
+    for file, text in added:
+        if file.lower().endswith(_PROSE):
+            continue
+        for marker in FORBIDDEN_ADDED:
+            if marker in text:
+                problems.append(f"skip_marker: {file} adds a line containing {marker!r}")
+    return problems
+
+
+def private_data(
+    added: Sequence[tuple[str, str]], new_files: Sequence[tuple[str, bytes]], secrets: Sequence[str]
+) -> list[str]:
+    """Secrets and this computer's home folder in what the change adds."""
+    homes = [p.lower() for p in home_paths()]
+    problems: list[str] = []
+    for file, text in added:
+        if looks_secret(text) or any(s in text for s in secrets):
+            problems.append(f"secret: {file} adds what looks like a key or password")
+        elif any(h in text.lower() for h in homes):
+            problems.append(f"private_path: {file} adds this computer's home folder")
+    for file, raw in new_files:
+        lowered = raw.lower()
+        if any(h.encode() in lowered or h.encode("utf-16-le") in lowered for h in homes):
+            problems.append(f"private_path: {file} contains this computer's home folder")
+    return list(dict.fromkeys(problems))
+
+
+def _sections(text: str | None, name: str) -> object:
+    """The parts of a project file that decide how tests run, or None when it has none."""
+    if text is None:
+        return None
+    if name == "pyproject.toml":
+        tools = tomllib.loads(text).get("tool", {})
+        return {k: v for k, v in tools.items() if k in _PYPROJECT_TOOLS} or None
+    data = json.loads(text)
+    return {k: data[k] for k in _PACKAGE_KEYS if k in data} or None
+
+
+def _project_file_changed(path: str, name: str, base: str, head: str, read: ReadAt) -> bool:
+    try:
+        return _sections(read(base, path), name) != _sections(read(head, path), name)
+    except (ValueError, AttributeError, TypeError):
+        return True
+
+
+def test_setup_violations(
+    changes: Sequence[tuple[str, str]],
+    *,
+    test_cmd: str,
+    base: str,
+    head: str,
+    read: ReadAt,
+    allowed: Sequence[str] = (),
+) -> list[str]:
+    """Changes that decide how the tests run, so a pass would not mean what it says.
+
+    ``read(commit, path)`` returns a file's text at a commit, or None when it is not there.
+    ``allowed`` is ``repository.allow_test_setup``: globs a person has decided may change.
+    """
+    argv = split_command(test_cmd) if test_cmd.strip() else []
+    named = {a.replace("\\", "/").removeprefix("./") for a in argv}
+    modules = {argv[i + 1].split(".")[0] for i, a in enumerate(argv[:-1]) if a == "-m"}
+    shadows = _TEST_TOOLS | modules | sys.stdlib_module_names
+    problems: list[str] = []
+    for status, path in changes:
+        if is_protected(path, allowed):
+            continue
+        name = path.rsplit("/", 1)[-1]
+        top = path.removeprefix("src/").split("/", 1)[0]
+        what = ""
+        if is_protected(path, TEST_SETUP):
+            what = "decides how tests run"
+        elif path in named:
+            what = "is part of the test command"
+        elif name in ("pyproject.toml", "package.json"):
+            if _project_file_changed(path, name, base, head, read):
+                what = "changes its test settings"
+        elif status == "A" and top.removesuffix(".py") in shadows and path.endswith(".py"):
+            what = "would be loaded instead of a standard or test module"
+        if what:
+            problems.append(f"test_setup: {path} {what}")
+    return problems
+
+
+def leftover_note(paths: Sequence[str], limit: int = 5) -> str:
+    """One sentence about machine-made files that were kept out of the change."""
+    names = sorted({re.sub(r"(__pycache__|node_modules|\.venv|venv)/.*", r"\1/", p) for p in paths})
+    more = f" and {len(names) - limit} more" if len(names) > limit else ""
+    return f"Machine-made or local files were left out of the change: {', '.join(names[:limit])}{more}."
+
+
+def read_new_files(root: Path, changes: Sequence[tuple[str, str]]) -> list[tuple[str, bytes]]:
+    """Contents of added files, up to 5 MB each."""
+    rows: list[tuple[str, bytes]] = []
+    for status, path in changes:
+        target = root / path
+        if status == "A" and target.is_file() and not target.is_symlink():
+            with target.open("rb") as handle:
+                rows.append((path, handle.read(5_000_000)))
+    return rows

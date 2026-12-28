@@ -31,7 +31,8 @@ Return ONLY one JSON object, with no prose and no code fences around it:
   - Ask one decision per question, in plain words a non-specialist can answer.
   - Give 2 to 4 "options" when the choices are known, else [].
   - Always give the "recommendation" you would act on, copied from "options" when there are any.
-  - Do not ask what the work item or the code already settles, and do not ask for approval itself."""
+  - Do not ask what the work item or the code already settles, and do not ask for approval itself.
+- If you could not finish, say so in "summary", use "" for "route" and ask in "questions"."""
 
 
 @dataclass(frozen=True)
@@ -185,7 +186,11 @@ def render_checks(checks: Sequence[CheckRecord], last_output: str = "") -> str:
         "The factory ran these commands itself and recorded the exit codes (0 means passed), "
         "oldest first. They are evidence. A worker saying it could not run a command in its own "
         "sandbox does not change them.",
-        *(f"- {c.name}: `{c.command}` -> exit code {c.exit_code}" for c in checks),
+        *(
+            f"- {c.name}: `{c.command}` -> exit code {c.exit_code}"
+            + (f" ({c.note})" if c.note else "")
+            for c in checks
+        ),
     ]
     if last_output.strip():
         output = tail_bytes(last_output.strip(), MAX_CHECK_OUTPUT_BYTES)

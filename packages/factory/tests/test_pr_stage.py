@@ -92,7 +92,7 @@ def test_without_publish_nothing_leaves_the_machine(
     assert (
         (rig.store.run_dir("run-1") / "pr-body.md")
         .read_text(encoding="utf-8")
-        .startswith("## Summary")
+        .startswith("## What was asked")
     )
     assert git(repo, "rev-parse", "--verify", BRANCH).strip()  # the branch exists locally
 
@@ -132,7 +132,7 @@ def test_resume_with_publish_completes_the_pr_stage_once(
     origin = origin_for(repo, tmp_path)
     rig = make_pr_rig(factory_dir, repo)
     assert rig.runner.start(REQ, RunOptions()).status is Status.WAITING_ON_HUMAN
-    still = rig.runner.resume("run-1", "not yet", RunOptions())
+    still = rig.runner.resume("run-1", "yes", RunOptions())
     assert still.status is Status.WAITING_ON_HUMAN and BRANCH not in origin_branches(origin)
     outcome = rig.runner.resume("run-1", "publish", RunOptions(publish=True))
     assert outcome.status is Status.HANDED_OFF
@@ -189,8 +189,9 @@ def test_unpushed_base_commits_block_publishing_until_pushed(
     (repo / "g.txt").write_text("work\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "the work")
+    head = git(repo, "rev-parse", "HEAD").strip()
     git(repo, "checkout", "-q", "main")
-    outcome_ = passing_outcome(branch="factory/new", base_commit=base)
+    outcome_ = passing_outcome(branch="factory/new", base_commit=base, head_commit=head)
     rig = make_rig(
         factory_dir,
         repo,
@@ -201,6 +202,9 @@ def test_unpushed_base_commits_block_publishing_until_pushed(
     )
     # Pausing before publishing still works, and the refusal comes before any push.
     assert rig.runner.start(REQ, RunOptions()).status is Status.WAITING_ON_HUMAN
+    said_no = rig.runner.resume("run-1", "No, do not publish", RunOptions(publish=True))
+    assert said_no.status is Status.PREFLIGHT_FAILED and "nothing was published" in said_no.message
+    assert rig.store.load("run-1").status == "waiting_on_human"
     blocked = rig.runner.resume("run-1", "publish", RunOptions(publish=True))
     assert blocked.status is Status.PUBLISH_FAILED
     assert "local settings" in blocked.message and "the work" not in blocked.message
@@ -291,13 +295,15 @@ def test_pr_body_sections_checks_review_and_not_verified(
     state = rig.store.load("run-1")
     body = build_pr_body(state, rig.config)
     for heading in [
-        "## Summary",
+        "## What was asked",
+        "## What the builder says",
+        "## Open questions",
         "## Checks the factory ran",
         "## Review verdict",
         "## Not verified",
     ]:
         assert heading in body
-    assert "| gate tests (attempt 1) | `pytest` | 0 |" in body
+    assert "| gate tests (attempt 1) | `pytest` | 0 |" in body and "the factory ran passed" in body
     assert "review (codex) -> pr: no findings" in body
     assert "CI on GitHub" in body and "never merges" in body
 

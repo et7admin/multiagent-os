@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
+import sys
 import tempfile
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +36,16 @@ def new_run_id(clock: Clock = utc_now) -> str:
     return f"{clock().astimezone(UTC):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
 
 
+def _patiently[T](action: Callable[[], T], tries: int = 40) -> T:
+    """Do ``action``, and again for up to two seconds while Windows says the file is in use."""
+    for _ in range(tries - 1):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(0.05)
+    return action()
+
+
 def atomic_write(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` so readers never see a half-written file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -40,7 +53,8 @@ def atomic_write(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
-        Path(tmp).replace(path)
+        # On Windows this fails for a moment while another command reads the file.
+        _patiently(lambda: Path(tmp).replace(path))
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -56,12 +70,17 @@ class WorkItem:
     number: int | None = None
     url: str = ""
     comments: list[str] = field(default_factory=list)
+    author: str = ""
+    author_trusted: bool = False  # the author can write to the repository
+    comments_left_out: int = 0  # comments by people who cannot
 
     def render(self) -> str:
         """Plain-text rendering for prompts."""
         if self.kind == "issue":
             head = f"GitHub issue #{self.number}: {self.title}"
             parts = [head, "", self.body.strip() or "(no description)"]
+            if self.author:
+                parts.insert(1, f"Written by {self.author}.")
             for i, comment in enumerate(self.comments, 1):
                 parts += ["", f"--- comment {i} ---", comment.strip()]
             return "\n".join(parts)
@@ -142,7 +161,7 @@ class Answer:
 
 @dataclass
 class Pause:
-    """Why and where a run is waiting for a human. ``kind`` is ``gate`` or ``publish``."""
+    """Why and where a run is waiting: ``kind`` is ``gate``, ``publish`` or ``request``."""
 
     kind: str
     stage: str
@@ -162,6 +181,7 @@ class CheckRecord:
     exit_code: int
     duration: float
     log: str = ""
+    note: str = ""  # what the exit code covers, for example how many tests passed
 
 
 @dataclass
@@ -196,6 +216,8 @@ class RunState:
     builders: list[str] = field(default_factory=list)  # harnesses that were asked to write code
     review_notes: list[str] = field(default_factory=list)
     not_verified: list[str] = field(default_factory=list)
+    partial_review: str = ""  # set when the newest review could not see the whole change
+    left_out: list[str] = field(default_factory=list)  # machine-made files kept out of the change
     pr_url: str = ""
     retry_note: str = ""
     message: str = ""
@@ -246,6 +268,26 @@ def _dicts(value: object) -> list[dict[str, object]]:
     return value
 
 
+class RunBusy(Exception):
+    """Another factory command is working on this run."""
+
+
+def _try_lock(fd: int) -> bool:
+    """Lock an open file without waiting. The system releases it when the process ends."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
 class RunStore:
     """Reads and writes ``<runs_dir>/<run-id>/``."""
 
@@ -270,6 +312,32 @@ class RunStore:
         self.save(state)
         return folder
 
+    @contextlib.contextmanager
+    def lock(self, run_id: str) -> Iterator[None]:
+        """Hold this run so that only one command works on it. Raises :class:`RunBusy`.
+
+        The lock dies with the process, so a run whose computer restarted is free again.
+        """
+        folder = self.run_dir(run_id)
+        if not folder.is_dir():
+            yield
+            return
+        fd = os.open(folder / "lock", os.O_RDWR | os.O_CREAT)
+        try:
+            if not _try_lock(fd):
+                raise RunBusy(f"another factory command is working on run {run_id}")
+            yield
+        finally:
+            os.close(fd)
+
+    def is_busy(self, run_id: str) -> bool:
+        """True while another command holds the run."""
+        try:
+            with self.lock(run_id):
+                return False
+        except RunBusy:
+            return True
+
     def save(self, state: RunState) -> None:
         """Persist ``state`` atomically, bumping ``updated_at``."""
         state.updated_at = iso(self.clock())
@@ -279,7 +347,7 @@ class RunStore:
         """Load a run; raises FileNotFoundError when it does not exist."""
         path = self.run_dir(run_id) / "state.json"
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(_patiently(lambda: path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             raise FileNotFoundError(f"no run {run_id!r} under {self.runs_dir}") from None
         except json.JSONDecodeError as exc:

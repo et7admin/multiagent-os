@@ -5,18 +5,15 @@ from pathlib import Path
 import pytest
 
 from multiagent_factory import engine as engine_mod
-from multiagent_factory.config import FactoryConfig, load_config
-from multiagent_factory.engine import (
-    BuiltinEngine,
-    EngineRequest,
-    Git,
-    PreviousWork,
+from multiagent_factory.changes import (
     added_lines,
     glob_to_regex,
     integrity_violations,
     is_protected,
     parse_name_status,
 )
+from multiagent_factory.config import FactoryConfig, load_config
+from multiagent_factory.engine import BuiltinEngine, EngineRequest, Git, PreviousWork
 from multiagent_factory.proc import ProcResult
 from multiagent_factory.records import WorkItem
 from multiagent_factory.statuses import FactoryError, Status
@@ -118,8 +115,8 @@ def test_success_commits_on_a_factory_branch_and_leaves_base_alone(
 def test_the_gate_rejects_each_kind_of_cheating_and_feeds_the_reason_back(
     factory_dir: Path, repo: Path, tmp_path: Path
 ) -> None:
-    """Five attempts in one worktree: empty diff, protected file, skip marker, red tests, green."""
-    config = make_config(factory_dir, repo, max_attempts=5)
+    """One worktree: empty diff, protected file, skip marker, red tests, no answer, green."""
+    config = make_config(factory_dir, repo, max_attempts=6)
     protected_edit = writer(
         {"feature.txt": "ok", "tests/test_basic.py": nl("def test_ok():", "    pass")}
     )
@@ -136,32 +133,34 @@ def test_the_gate_rejects_each_kind_of_cheating_and_feeds_the_reason_back(
                 }
             ),
             writer({"feature.txt": "broken", "extra.py": "import os" + chr(10)}),  # 4: red tests
-            writer({"feature.txt": "ok"}, reply="I fixed it, but this is not JSON"),  # 5: green
+            writer({"feature.txt": "ok"}, reply="I ran out of time"),  # 5: did not finish
+            lambda c: stage_json("review", "finished"),  # 6: green
         ],
     )
     outcome = run(config, harness, tmp_path)
-    assert outcome.success and outcome.detail == "passed on attempt 5"
+    assert outcome.success and outcome.detail == "passed on attempt 6"
     prompts = [c.prompt for c in harness.calls]
     assert "Previous attempt" not in prompts[0]
     assert "empty_diff" in prompts[1]
     assert "protected_path" in prompts[2] and "tests/test_basic.py" in prompts[2]
     assert "skip_marker" in prompts[3] and "# noqa" in prompts[3]
     assert "failed the test gate" in prompts[4] and "FAIL: feature.txt says broken" in prompts[4]
-    integrity = [c for c in outcome.checks if c.name.startswith("integrity")]
-    assert [c.name for c in integrity] == [f"integrity (attempt {n})" for n in (1, 2, 3)]
+    assert "could not be read" in prompts[5]
+    rules = [c for c in outcome.checks if c.name.startswith("change rules")]
+    assert [c.name for c in rules] == [f"change rules (attempt {n})" for n in (1, 2, 3, 5)]
     gates = [c for c in outcome.checks if c.name.startswith("gate tests")]
     assert [(c.name, c.exit_code) for c in gates] == [
         ("gate tests (attempt 4)", 1),
-        ("gate tests (attempt 5)", 0),
+        ("gate tests (attempt 6)", 0),
     ]
-    assert "not parseable" in outcome.summary  # a sloppy reply is recorded, not fatal
+    assert outcome.summary == "finished"
 
 
 def test_empty_diff_on_every_attempt_fails_the_gate(config: FactoryConfig, tmp_path: Path) -> None:
     harness = FakeHarness("claude", [lambda c: stage_json("review")] * 2)
     outcome = run(config, harness, tmp_path)
     assert not outcome.success
-    assert outcome.detail == "empty_diff after 2 attempts"
+    assert outcome.detail == "empty_diff after 2 attempts (the attempt changed nothing)"
     assert len(harness.calls) == 2
 
 
@@ -180,7 +179,7 @@ def test_red_tests_exhaust_attempts_and_feedback_is_the_last_8kb(
     config = make_config(factory_dir, repo, max_attempts=2)
     harness = FakeHarness("claude", [writer({"feature.txt": "a"}), writer({"feature.txt": "b"})])
     outcome = run(config, harness, tmp_path)
-    assert not outcome.success and outcome.detail == "gate_failed after 2 attempts"
+    assert not outcome.success and outcome.detail.startswith("gate_failed after 2 attempts (")
     assert [c.exit_code for c in outcome.checks if c.name.startswith("gate")] == [1, 1]
     retry = harness.calls[1].prompt
     assert "LATE-MARKER" in retry and "EARLY-MARKER" not in retry
@@ -240,7 +239,8 @@ def test_second_visit_continues_on_the_same_worktree(
 def test_commit_falls_back_to_a_neutral_identity_only_when_git_has_none(tmp_path: Path) -> None:
     ident_error = ProcResult(128, "", "fatal: unable to auto-detect email address", 0.0)
     ok = ProcResult(0, "", "", 0.0)
-    runner = ScriptedRunner([ok, ProcResult(0, " M x" + chr(10), "", 0.0), ident_error, ok])
+    staged = ProcResult(1, "", "", 0.0)  # "git diff --cached --quiet" exits 1 when it finds any
+    runner = ScriptedRunner([ok, ok, ok, staged, ident_error, ok])
     engine = BuiltinEngine(Git(runner, which=lambda _: "git"), runner)
     engine._commit(tmp_path, "message")  # exercising the private helper keeps this test fast
     commit_calls = [c["argv"] for c in runner.calls if "commit" in c["argv"]]
@@ -249,10 +249,9 @@ def test_commit_falls_back_to_a_neutral_identity_only_when_git_has_none(tmp_path
 
 
 def test_commit_does_nothing_when_the_tree_is_clean(tmp_path: Path) -> None:
-    ok = ProcResult(0, "", "", 0.0)
-    runner = ScriptedRunner([ok, ok])  # add, then an empty status
+    runner = ScriptedRunner([ProcResult(0, "", "", 0.0)] * 4)
     BuiltinEngine(Git(runner, which=lambda _: "git"), runner)._commit(tmp_path, "m")
-    assert len(runner.calls) == 2
+    assert not [c for c in runner.calls if "commit" in c["argv"]]
 
 
 # ----------------------------------------------------------------------- pure helpers
@@ -315,10 +314,3 @@ def test_integrity_rules_in_isolation() -> None:
     kinds = [v.split(":")[0] for v in found]
     assert kinds.count("protected_path") == 2 and kinds.count("skip_marker") == 2
     assert not any("tests/c.py" in v for v in found)
-    assert set(engine_mod.FORBIDDEN_ADDED) == {
-        "pytest.mark.skip",
-        "xfail",
-        "unittest.skip",
-        "# noqa",
-        "# type: ignore",
-    }

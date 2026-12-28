@@ -13,8 +13,9 @@ from multiagent_factory.config import FactoryConfig, load_config
 from multiagent_factory.engine import KIT_BINARY, Git, GitError
 from multiagent_factory.github import GitHubClient, GitHubError
 from multiagent_factory.harness import Harness, HarnessError, HarnessFactory, OutputInvalid
-from multiagent_factory.proc import ProcessStartError, ProcRunner, run_process, split_command
+from multiagent_factory.proc import ProcessStartError, ProcRunner, run_process
 from multiagent_factory.statuses import ConfigError, Status, exit_code_for
+from multiagent_factory.testrun import CommandNotFound, problem_with, resolve
 from multiagent_factory.usage import describe_tokens, same_model
 
 PASS = "PASS"
@@ -253,24 +254,54 @@ def _engine_checks(
         return [
             Check("engine kit", FAIL, f"'{KIT_BINARY}' is not on PATH (use engine = \"builtin\")")
         ]
-    argv = split_command(config.test_cmd) if config.test_cmd.strip() else []
-    if not argv:
-        return [Check("test command", FAIL, "repository.test_cmd is empty")]
-    exe = which(argv[0]) or (argv[0] if Path(argv[0]).is_file() else None)
-    if exe is None:
-        return [
-            Check("test command", FAIL, f"'{argv[0]}' (from repository.test_cmd) is not on PATH")
-        ]
-    if _is_store_placeholder(exe, runner):
-        return [
+    checks = [_command_check(config, "test command", config.test_cmd, which, runner)]
+    if config.setup_cmd.strip():
+        checks.append(_command_check(config, "setup command", config.setup_cmd, which, runner))
+    elif (config.repo_path / "package.json").is_file() and not _finds_node_modules(config):
+        checks.append(
             Check(
-                "test command",
-                FAIL,
-                f"'{argv[0]}' (from repository.test_cmd) is the Microsoft Store placeholder, not a "
-                "real Python; use the 'py' launcher or a full path to python.exe",
+                "setup command",
+                WARN,
+                "tests run in a fresh copy, which has no node_modules; set repository.setup_cmd, "
+                'for example "npm ci"',
             )
-        ]
-    return [Check("test command", PASS, f"{argv[0]} resolves")]
+        )
+    return checks
+
+
+def _finds_node_modules(config: FactoryConfig) -> bool:
+    """Node looks in every parent folder, so copies kept inside the repository find its modules."""
+    return (
+        config.runs_dir.resolve().is_relative_to(config.repo_path)
+        and (config.repo_path / "node_modules").is_dir()
+    )
+
+
+def _command_check(
+    config: FactoryConfig,
+    name: str,
+    command: str,
+    which: Callable[[str], str | None],
+    runner: ProcRunner,
+) -> Check:
+    """Resolve the command exactly as a run does, then ask whether it can do its job."""
+    repo = config.repo_path
+    try:
+        ready = resolve(command, which=which, repo=repo, cwd=repo)
+    except CommandNotFound as exc:
+        return Check(name, FAIL, f"{exc} (from {command!r})")
+    if _is_store_placeholder(ready.argv[0], runner):
+        return Check(
+            name,
+            FAIL,
+            f"{command!r} would start the Microsoft Store placeholder, not a real Python; use the "
+            "'py' launcher, a virtual environment in .venv, or a full path to python.exe",
+        )
+    problem = problem_with(ready, cwd=repo, runner=runner) if repo.is_dir() else None
+    if problem:
+        return Check(name, FAIL, f"{problem} (from {command!r})")
+    where = " (the project's own environment)" if ready.from_project else ""
+    return Check(name, PASS, f"starts {ready.argv[0]}{where}")
 
 
 def _github_checks(config: FactoryConfig, github: GitHubClient | None, remote: bool) -> list[Check]:

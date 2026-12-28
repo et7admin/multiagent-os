@@ -27,7 +27,17 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 _GITHUB_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 _TOP_KEYS = {"schema_version", "name", "label", "repository", "defaults", "implement", "blueprint"}
-_REPO_KEYS = {"path", "github", "base_branch", "test_cmd", "protected"}
+_REPO_KEYS = {
+    "path",
+    "github",
+    "base_branch",
+    "test_cmd",
+    "setup_cmd",
+    "test_timeout",
+    "test_env",
+    "protected",
+    "allow_test_setup",
+}
 _DEFAULT_KEYS = {"harness", "timeout", "publish"}
 _IMPLEMENT_KEYS = {"engine", "reviewer", "max_attempts"}
 _BLUEPRINT_KEYS = {"start", "foreman", "max_stage_visits", "max_transitions", "stages"}
@@ -121,6 +131,10 @@ class FactoryConfig:
     workers: Mapping[str, Worker]
     skills: Mapping[str, Skill]
     scorers: Mapping[str, Scorer]
+    setup_cmd: str = ""
+    test_timeout: int = 600
+    test_env: tuple[str, ...] = ()
+    allow_test_setup: tuple[str, ...] = ()
 
     @property
     def root(self) -> Path:
@@ -310,6 +324,10 @@ def _build(path: Path, data: dict[str, object], p: _Problems) -> FactoryConfig |
     base_branch = _str(repo, "base_branch", "repository.", p, default="main") or "main"
     test_cmd = _str(repo, "test_cmd", "repository.", p, default="") or ""
     protected = _str_list(repo, "protected", "repository.", p)
+    setup_cmd = _str(repo, "setup_cmd", "repository.", p, default="") or ""
+    test_timeout = _int(repo, "test_timeout", "repository.", p, default=600)
+    test_env = _str_list(repo, "test_env", "repository.", p)
+    allow_test_setup = _str_list(repo, "allow_test_setup", "repository.", p)
 
     defaults = _sub(data, "defaults", "", p) or {}
     _unknown(defaults, _DEFAULT_KEYS, "defaults.", p)
@@ -379,6 +397,10 @@ def _build(path: Path, data: dict[str, object], p: _Problems) -> FactoryConfig |
         workers=workers,
         skills=skills,
         scorers=scorers,
+        setup_cmd=setup_cmd,
+        test_timeout=test_timeout,
+        test_env=test_env,
+        allow_test_setup=allow_test_setup,
     )
 
 

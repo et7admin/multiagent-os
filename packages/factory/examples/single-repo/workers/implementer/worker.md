@@ -23,8 +23,14 @@ The factory rejects an attempt and sends you back with the reason if you:
 - edit a protected file that already existed (by default `tests/**`, `.github/**`,
   `**/conftest.py`);
 - add a skip or suppression marker (`pytest.mark.skip`, `xfail`, `unittest.skip`, `# noqa`,
-  `# type: ignore`);
-- leave the test command failing.
+  `# type: ignore`, `it.only(` and similar);
+- change a file that decides how tests run (`conftest.py`, `pytest.ini`, the scripts in
+  `package.json` and similar);
+- add a key, a password or a path in this computer's home folder;
+- do not say that you finished;
+- leave the test command failing, or running fewer tests than before.
+
+The tests run on a fresh copy of your changes. Files that git ignores are not in it.
 
 Your own claim that tests pass is not evidence. Only the factory's test run counts.
 

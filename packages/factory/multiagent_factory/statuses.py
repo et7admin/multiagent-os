@@ -20,6 +20,7 @@ class Status(StrEnum):
     PUBLISH_FAILED = "publish_failed"
     LOOP_LIMIT = "loop_limit"
     INTERNAL_ERROR = "internal_error"
+    INTERRUPTED = "interrupted"
     DRY_RUN = "dry_run"
 
 
@@ -36,6 +37,7 @@ _EXIT_CODES: dict[Status, int] = {
     Status.PUBLISH_FAILED: 60,
     Status.LOOP_LIMIT: 70,
     Status.INTERNAL_ERROR: 99,
+    Status.INTERRUPTED: 130,
 }
 
 #: Statuses that mean "nothing went wrong, the run is simply not finished or is done".

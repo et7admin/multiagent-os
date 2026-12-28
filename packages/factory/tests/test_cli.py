@@ -16,7 +16,12 @@ from tests.helpers import WORK_FILES, git, write_factory
 from tests.rig import Rig, commit_branch, make_rig
 
 ISSUE = Issue(
-    number=42, title="Add the thing", body="Please.", state="OPEN", labels=("factory:test",)
+    number=42,
+    title="Add the thing",
+    body="Please.",
+    state="OPEN",
+    labels=("factory:test",),
+    author_trusted=True,
 )
 
 
@@ -503,3 +508,16 @@ def test_score_with_an_illegal_label_exits_41(
     capsys.readouterr()
     assert run_cli(rig, "score", "cli-1") == 41
     assert "worker_output_invalid" in capsys.readouterr().err
+
+
+def test_init_can_choose_the_two_agents(tmp_path: Path) -> None:
+    from multiagent_factory.config import load_config
+
+    args = ["init", "--path", str(tmp_path / "a"), "--example", "issue-to-pr"]
+    assert main([*args, "--builder", "codex", "--reviewer", "agy"]) == 0
+    config = load_config(tmp_path / "a" / "factory.toml")
+    assert {w.harness for n, w in config.workers.items() if n != "reviewer"} == {"codex"}
+    assert config.workers["reviewer"].harness == "agy" and config.reviewer == "agy"
+    assert {s.harness for s in config.scorers.values()} == {"codex"}
+    assert main(["init", "--path", str(tmp_path / "b"), "--builder", "codex"]) == 20
+    assert not (tmp_path / "b").exists()

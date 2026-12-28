@@ -122,3 +122,19 @@ def test_work_item_render() -> None:
     text = issue.render()
     assert "issue #3: T" in text and "comment 1" in text and "first" in text
     assert WorkItem(kind="request", title="T", body="Do it").render().startswith("Request: T")
+
+
+def test_a_file_in_use_for_a_moment_does_not_stop_a_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, calls = Path.replace, []
+
+    def busy(self: Path, target: Path) -> Path:
+        calls.append(target)
+        if len(calls) < 3:
+            raise PermissionError("in use")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", busy)
+    atomic_write(tmp_path / "state.json", "{}")
+    assert (tmp_path / "state.json").read_text() == "{}" and len(calls) == 3

@@ -25,19 +25,27 @@ ISSUE = {
     "url": "https://github.com/acme/webapp/issues/42",
     "state": "OPEN",
     "labels": [{"name": "factory:test"}],
-    "comments": [{"body": "me too"}, {"body": "and me"}],
+    "author": {"login": "ann"},
+    "comments": [
+        {"author": {"login": "ann"}, "authorAssociation": "OWNER", "body": "me too"},
+        {"author": {"login": "eve"}, "authorAssociation": "NONE", "body": "STRANGER"},
+        {"author": {"login": "eve"}, "authorAssociation": "CONTRIBUTOR", "body": "STRANGER"},
+        {"authorAssociation": "MEMBER", "body": "**multiagent-factory** run `r`, stage `spec`"},
+        {"author": {"login": "bob"}, "authorAssociation": "MEMBER", "body": "and me"},
+    ],
 }
 
 
 def test_get_issue_parses_and_uses_list_args() -> None:
-    gh, runner = cli(res(json.dumps(ISSUE)))
+    gh, runner = cli(res(json.dumps(ISSUE)), res("OWNER\n"))
     issue = gh.get_issue("acme/webapp", 42)
     assert (issue.number, issue.title, issue.labels, issue.comments) == (
         42,
         "Fix login",
         ("factory:test",),
-        ("me too", "and me"),
+        ("(ann) me too", "(bob) and me"),
     )
+    assert (issue.author, issue.author_trusted, issue.comments_left_out) == ("ann", True, 2)
     argv = runner.calls[0]["argv"]
     assert argv[:3] == ["/bin/gh", "issue", "view"]
     assert argv[argv.index("--repo") + 1] == "acme/webapp"
@@ -131,3 +139,9 @@ def test_auth_ok() -> None:
     assert gh.auth_ok()[0] is True
     ok, detail = gh.auth_ok()
     assert not ok and "not logged in" in detail
+
+
+@pytest.mark.parametrize("association", ["NONE", "CONTRIBUTOR", "FIRST_TIMER", "", "null"])
+def test_an_author_outside_the_repository_is_not_trusted(association: str) -> None:
+    gh, _ = cli(res(json.dumps(ISSUE)), res(association))
+    assert gh.get_issue("acme/webapp", 42).author_trusted is False

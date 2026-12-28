@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import re
 import shutil
 import sys
 import traceback
@@ -15,7 +16,7 @@ from importlib.resources.abc import Traversable
 from pathlib import Path
 
 from multiagent_factory import __version__, contract
-from multiagent_factory.config import FactoryConfig, load_config
+from multiagent_factory.config import HARNESS_NAMES, FactoryConfig, load_config
 from multiagent_factory.doctor import PASS, WARN, doctor_exit_code, run_doctor
 from multiagent_factory.engine import Engine, Git
 from multiagent_factory.github import GhCli, GitHubClient, GitHubError
@@ -29,6 +30,7 @@ from multiagent_factory.runner import (
     RunOutcome,
     WorkRequest,
     eligible_issues,
+    pause_details,
 )
 from multiagent_factory.scoring import build_report, format_report, report_json, score_run
 from multiagent_factory.statuses import ConfigError, FactoryError, Status, exit_code_for
@@ -83,6 +85,15 @@ def _parser() -> argparse.ArgumentParser:
     init = sub.add_parser("init", help="write a complete working example factory")
     init.add_argument("--path", default=".", help="directory to write into (default: .)")
     init.add_argument("--example", choices=EXAMPLES, default="single-repo")
+    init.add_argument(
+        "--builder", choices=HARNESS_NAMES, default="claude", help="the AI that plans and builds"
+    )
+    init.add_argument(
+        "--reviewer",
+        choices=HARNESS_NAMES,
+        default="codex",
+        help="the AI that reviews; it must be another one than the builder",
+    )
 
     doctor = sub.add_parser("doctor", help="validate the config and check tools and sign-in")
     common(doctor)
@@ -228,19 +239,38 @@ def _summary_json(run_id: str | None, status: Status, record: Path | None) -> st
 # --------------------------------------------------------------------------- init
 
 
-def _copy_tree(src: Traversable, dest: Path, written: list[Path]) -> None:
+def _choose_agents(text: str, builder: str, reviewer: str) -> str:
+    """Put the chosen CLIs where the templates name claude (builder) and codex (reviewer)."""
+    swap = {"claude": builder, "codex": reviewer}
+    return re.sub(
+        r"^((?:harness|reviewer)(?::| =) \"?)(claude|codex)\b",
+        lambda m: m.group(1) + swap[m.group(2)],
+        text,
+        flags=re.MULTILINE,
+    )
+
+
+def _copy_tree(
+    src: Traversable, dest: Path, written: list[Path], builder: str, reviewer: str
+) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for child in src.iterdir():
         target = dest / child.name
         if child.is_dir():
-            _copy_tree(child, target, written)
+            _copy_tree(child, target, written, builder, reviewer)
         else:
-            target.write_bytes(child.read_bytes())
+            text = child.read_text(encoding="utf-8")
+            target.write_text(
+                _choose_agents(text, builder, reviewer), encoding="utf-8", newline="\n"
+            )
             written.append(target)
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
     dest = Path(args.path)
+    if args.builder == args.reviewer:
+        _Out.err("config_invalid: the reviewer must be a different AI than the builder")
+        return exit_code_for(Status.CONFIG_INVALID)
     if (dest / DEFAULT_CONFIG).exists():
         _Out.err(f"preflight_failed: {dest / DEFAULT_CONFIG} already exists; refusing to overwrite")
         return exit_code_for(Status.PREFLIGHT_FAILED)
@@ -255,7 +285,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
         )
         return exit_code_for(Status.PREFLIGHT_FAILED)
     written: list[Path] = []
-    _copy_tree(source, dest, written)
+    _copy_tree(source, dest, written, args.builder, args.reviewer)
     _ensure_gitignore(dest)
     for path in sorted(written):
         _Out.out(f"wrote {path}")
@@ -332,7 +362,12 @@ def _cmd_intake(
     if args.json:
         _Out.out(
             json.dumps(
-                {"issues": [{"number": i.number, "title": i.title, "url": i.url} for i in issues]}
+                {
+                    "label": config.label,
+                    "issues": [
+                        {"number": i.number, "title": i.title, "url": i.url} for i in issues
+                    ],
+                }
             )
         )
         return 0
@@ -348,8 +383,10 @@ def _cmd_intake(
 
 def _report_outcome(outcome: RunOutcome, wants_json: bool) -> int:
     _Out.out(f"{outcome.status.value} (exit {outcome.exit_code}): {outcome.message}")
-    if outcome.record_path is not None:
-        _Out.out(f"record: {outcome.record_path}")
+    if outcome.details:
+        _Out.out("")
+        _Out.out(outcome.details)
+        _Out.out("")
     for line in contract.render_questions(outcome.questions):
         _Out.out(line)
     asking = outcome.status is Status.WAITING_ON_HUMAN or bool(outcome.questions)
@@ -359,6 +396,8 @@ def _report_outcome(outcome: RunOutcome, wants_json: bool) -> int:
             _Out.out(
                 f"or take every recommendation: factory resume {outcome.run_id} --accept-recommended"
             )
+    if outcome.record_path is not None:
+        _Out.out(f"record: {outcome.record_path}")
     if outcome.status in RETRYABLE and outcome.run_id:
         _Out.out(f"run the failed step again with: factory retry {outcome.run_id}")
     if wants_json:
@@ -433,9 +472,11 @@ def _cmd_status(args: argparse.Namespace, store: RunStore) -> int:
     if args.json:
         _Out.out(json.dumps(dataclasses.asdict(state)))
         return 0
+    cut_off = state.status == Status.RUNNING.value and not store.is_busy(state.run_id)
     _Out.out(
         f"run {state.run_id}: {state.status}"
         + (f" (exit {state.exit_code})" if state.exit_code is not None else "")
+        + (f"; it was cut off, so use: factory retry {state.run_id}" if cut_off else "")
     )
     _Out.out(f"work item: {state.work_item.title}")
     _Out.out(
@@ -449,10 +490,14 @@ def _cmd_status(args: argparse.Namespace, store: RunStore) -> int:
         _Out.out(f"message: {state.message}")
     if state.pause:
         _Out.out(f"waiting at {state.pause.gate!r} ({state.pause.stage}): {state.pause.prompt}")
+        _Out.out(pause_details(state, store))
         for line in contract.render_questions(state.pause.questions):
             _Out.out(f"  {line}")
     for check in state.checks:
-        _Out.out(f"check: {check.name} exit {check.exit_code}")
+        _Out.out(
+            f"check: {check.name} exit {check.exit_code}"
+            + (f" ({check.note})" if check.note else "")
+        )
     for call in state.invocations:
         _Out.out(
             f"agent: {call.stage} {call.harness}, model {describe_model(call)}, "
