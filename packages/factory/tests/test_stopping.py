@@ -189,9 +189,10 @@ def test_unsaved_work_in_the_checkout_does_not_stop_an_answer(
     factory_dir: Path, fresh_repo: Path, tmp_path: Path
 ) -> None:
     rig, _, run_id = waiting_to_publish(factory_dir, fresh_repo, tmp_path)
+    rig.runner.git = Git()  # the stand-in calls every checkout clean
     (fresh_repo / "my-notes.txt").write_text("mine")
-    answered = rig.runner.resume(run_id, "publish", RunOptions())
-    assert answered.status is not Status.PREFLIGHT_FAILED, answered.message
+    answered = rig.runner.resume(run_id, "publish", RunOptions(publish=True))
+    assert answered.status is Status.HANDED_OFF, answered.message
 
 
 def test_a_persons_edits_stop_the_publishing_and_stay(
