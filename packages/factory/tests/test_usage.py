@@ -7,7 +7,13 @@ import pytest
 from multiagent_factory.harness import AgyHarness, ClaudeHarness, CodexHarness
 from multiagent_factory.proc import ProcResult
 from multiagent_factory.records import Invocation
-from multiagent_factory.usage import Usage, describe_model, same_model, usage_from_counts
+from multiagent_factory.usage import (
+    Usage,
+    claude_usage,
+    describe_model,
+    same_model,
+    usage_from_counts,
+)
 
 CODEX_STDERR = """WARNING: something first
 OpenAI Codex v0.179.0
@@ -109,3 +115,10 @@ def test_describe_model_never_presents_the_request_as_confirmed() -> None:
 def test_codex_text_that_only_looks_like_the_footer_is_ignored(tail: str) -> None:
     head = CODEX_STDERR.split("user\n")[0]
     assert CodexHarness().usage(done(stderr=head + tail)).total_tokens is None
+
+
+def test_tools_that_claude_was_refused_are_recorded() -> None:
+    refused = [{"tool_name": "Bash"}, {"tool_name": "Write"}, {"tool_name": "Bash"}]
+    said = json.dumps({"result": "", "permission_denials": refused})
+    assert claude_usage(done(said)).denied == ("Bash", "Write")
+    assert claude_usage(done(json.dumps({"permission_denials": None}))).denied == ()

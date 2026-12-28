@@ -141,6 +141,7 @@ class Invocation:
     total_tokens: int | None = None
     duration: float = 0.0
     exit_code: int = 0
+    denied: list[str] = field(default_factory=list)  # tools the CLI refused to let it use
 
 
 @dataclass

@@ -14,7 +14,7 @@ It drives the agent CLIs you already use (Claude Code, OpenAI Codex, Antigravity
 | It is a quick fix you will read line by line | You want proof that the tests ran, and a second AI's opinion, before you look |
 | The project has no tests | The project has tests that you trust |
 
-It costs more: each change takes several AI calls, and the review uses a second subscription. In our trial a small change took about 7 minutes of AI work, after a first try that ran into its 10-minute limit.
+It costs more: the short version makes about 4 AI calls for each change, the full one about 7, and the review uses a second subscription. In our trial, 47 lines of code and their tests took about 7 minutes and 110,000 tokens in the three calls that reported them, after a first try that ran into its 10-minute limit. If things keep failing, the shipped settings allow up to 9 builder calls of 30 minutes each; lower `timeout`, `max_attempts` and `max_stage_visits` in `factory.toml` to cap it.
 
 ## The two parts
 
@@ -30,7 +30,7 @@ issue --> intake --> triage --> spec --(you approve)--> build --> tests on a fre
 
 ## Principles
 
-1. **Failures look like failures.** A missing tool, a timeout, a denied action or a failed test stops the run with a named status and exit code. Nothing falls back to simulated success.
+1. **Failures look like failures.** A missing tool, a timeout or a failed test stops the run with a named status and exit code. Nothing falls back to simulated success.
 2. **Verify by running, not by trusting.** An agent saying "tests pass" isn't evidence. The gate runs the tests itself.
 3. **No AI grades its own homework.** The family that wrote a change is never its only reviewer.
 4. **Humans own decisions.** Spec approval, judgment calls and merging pause for a person.
@@ -83,7 +83,7 @@ factory run --request "Fix the off-by-one in pagination" --dry-run
 factory run --request "Fix the off-by-one in pagination"
 ```
 
-**What leaves your computer:** the two AIs you chose get your request, and they read your code through their own services, as they always do. Nothing goes to GitHub until you add `--publish`, except comments on an issue if you add `--post`. The run stops when it needs you and prints what to type next, including the command that shows you the change. The short name `factory` lasts until you close the window; repeat its line to get it back. More in the [factory README](packages/factory/README.md).
+**What leaves your computer:** the two AIs you chose get your request, and they read your code through their own services, as they always do. They and the tests of what they wrote run as you, so anything else you can read on this computer could be sent too. Nothing goes to GitHub until you add `--publish`, except comments on an issue if you add `--post`. The run stops when it needs you and prints what to type next, including the command that shows you the change. The short name `factory` lasts until you close the window; repeat its line to get it back. More in the [factory README](packages/factory/README.md).
 
 ## Status
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from multiagent_factory.proc import ProcResult
 from multiagent_factory.records import Invocation
@@ -29,6 +29,7 @@ class Usage:
     cached_input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    denied: tuple[str, ...] = ()
 
 
 def _count(data: Mapping[str, object], *names: str) -> int | None:
@@ -71,7 +72,14 @@ def claude_usage(result: ProcResult) -> Usage:
     data = _envelope(result.stdout)
     models = data.get("modelUsage")
     names = ", ".join(str(m) for m in models) if isinstance(models, dict) else ""
-    return usage_from_counts(data.get("usage"), names or None)
+    refused = data.get("permission_denials")
+    tools = (
+        [str(d.get("tool_name", "an action")) for d in refused if isinstance(d, dict)]
+        if isinstance(refused, list)
+        else []
+    )
+    usage = usage_from_counts(data.get("usage"), names or None)
+    return replace(usage, denied=tuple(dict.fromkeys(tools)))
 
 
 def agy_usage(result: ProcResult) -> Usage:
@@ -145,6 +153,7 @@ def make_invocation(
         total_tokens=usage.total_tokens,
         duration=round(duration, 3),
         exit_code=exit_code,
+        denied=list(usage.denied),
     )
 
 

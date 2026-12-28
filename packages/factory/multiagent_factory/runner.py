@@ -1455,6 +1455,12 @@ def _unverified(state: RunState) -> list[str]:
         for c in state.invocations
         if wrong_model(c)
     ]
+    rows += [
+        f"{c.harness} in stage '{c.stage}' was not allowed to use {', '.join(c.denied)}, so it may "
+        "not have done or checked everything it says."
+        for c in state.invocations
+        if c.denied
+    ]
     gates = [c for c in state.checks if "baseline" not in c.name]
     if gates and gates[-1].exit_code != 0:  # an earlier attempt that failed was superseded
         rows.append(f"The last check had a non-zero exit code: {gates[-1].name}.")

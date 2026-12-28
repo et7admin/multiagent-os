@@ -6,7 +6,7 @@ Its shape follows Warp Factories: a foreman, stage workers, blueprint routes, hu
 
 ## Principles (non-negotiable)
 
-1. **Failures look like failures.** A missing tool, an auth failure, a timeout, invalid worker output, a failed test or a denied action stops the run with a **named status and exit code**. The factory never falls back to simulated output.
+1. **Failures look like failures.** A missing tool, an auth failure, a timeout, invalid worker output or a failed test stops the run with a **named status and exit code**. A denied action stops it with `agy` and the kit; with `claude`, which is often refused something harmless, the draft lists it; `codex` does not report it. The factory never falls back to simulated output.
 2. **Verify by running, not by trusting.** A worker saying "tests pass" is not evidence. Only the gate's own test run is evidence.
 3. **Cross-family review.** The family that implemented a change may not be its only reviewer.
 4. **Humans own decisions.** Spec approval, judgment calls and merging belong to people. Gates pause the run and persist state.

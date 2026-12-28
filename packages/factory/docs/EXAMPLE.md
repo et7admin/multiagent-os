@@ -7,10 +7,16 @@ It was made before the stricter test checks existed. We ran the tests again by h
 ## 1. The request
 
 > **Show a compact row of page links.** Screens with many pages need a compact row of page links, such as `1 ... 4 5 [6] 7 8 ... 20`, instead of every page number. It should work for short and very long lists, and it must be easy to use from both a web template and a plain-text report.
+>
+> Still open:
+> - How many neighbours to show around the current page, and whether callers can change it.
+> - How gaps are represented in the result.
+> - What happens when a gap would hide only one page.
+> - What happens when the current page is out of range, or there are no items.
 
 ## 2. The description and the questions
 
-The factory decided that this needed a description first. It wrote one, stopped, and asked:
+The factory decided that this needed a description first. It wrote one, stopped, and asked. The request had already named most of the open points. The factory turned them into precise questions and added the second one, which the request had not mentioned:
 
 | Question | Answer by a person |
 |---|---|
