@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from multiagent_factory import engine
 from multiagent_factory.config import FactoryConfig, load_config
 from multiagent_factory.engine import BuiltinEngine, EngineOutcome, EngineStopped, Git, PreviousWork
 from multiagent_factory.statuses import Status
@@ -170,3 +171,16 @@ def test_a_command_that_is_not_found_stops_the_run(
     with pytest.raises(EngineStopped) as info:
         build(config, tmp_path, writer({"pager.py": GOOD}))
     assert info.value.status is Status.PREFLIGHT_FAILED and "not found" in info.value.message
+
+
+@pytest.mark.parametrize(
+    ("log", "said"),
+    [
+        ("x\nFAILED tests/a.py::t - assert 0\n1 failed", "failed: FAILED tests/a.py::t - assert 0"),
+        ("✖ adds (1ms)\n1 failed", "failed: ✖ adds (1ms)"),
+        ("something\nended badly\n", "the tests ended with: ended badly"),
+        ("", "the tests ended with: no output"),
+    ],
+)
+def test_a_failed_gate_names_the_tests(log: str, said: str) -> None:
+    assert engine.test_failures(log) == said

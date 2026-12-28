@@ -101,7 +101,9 @@ def _repo_checks(
     if clean:
         checks.append(Check("working tree", PASS, "clean"))
     else:
-        checks.append(Check("working tree", FAIL, f"uncommitted changes present: {detail[:120]!r}"))
+        checks.append(
+            Check("working tree", FAIL, f"uncommitted changes, commit them first: {detail[:120]!r}")
+        )
     if need_remote:
         result = git.run(["remote", "get-url", "origin"], repo)
         if result.exit_code == 0:
@@ -339,7 +341,8 @@ def _github_checks(config: FactoryConfig, github: GitHubClient | None, remote: b
             Check(
                 "label",
                 FAIL,
-                f"label '{config.label}' does not exist in {config.github}; create it first",
+                f"label '{config.label}' does not exist in {config.github}; it is needed for "
+                f"issues and for publishing: gh label create {config.label} --repo {config.github}",
             )
         )
     return checks

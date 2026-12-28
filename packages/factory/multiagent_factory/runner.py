@@ -96,6 +96,7 @@ RETRYABLE = frozenset(
         Status.INTERRUPTED,
     }
 )
+_CUT_OFF = (Status.INTERRUPTED.value, Status.RUNNING.value)
 _RETRYABLE_STATES = frozenset({s.value for s in RETRYABLE} | {Status.RUNNING.value})
 #: Answers that let work on a stranger's issue begin.
 GO_AHEAD = frozenset({"yes", "y", "ok", "approve", "approved", "go", "retry"})
@@ -128,6 +129,7 @@ class RunOutcome:
     message: str
     questions: list[Question] = field(default_factory=list)
     details: str = ""  # what the person needs to read before answering
+    next_steps: list[str] = field(default_factory=list)
 
 
 def _noop(_: str) -> None:
@@ -406,12 +408,7 @@ class Runner:
             state = self.store.load(run_id)
         except (FileNotFoundError, ValueError) as exc:
             return self._refused(None, Status.PREFLIGHT_FAILED, str(exc))
-        cut_off = state.status in (Status.INTERRUPTED.value, Status.RUNNING.value)
-        resumable = state.pause is not None and (
-            state.status in (Status.WAITING_ON_HUMAN.value, Status.PUBLISH_FAILED.value)
-            or (cut_off and not _answered(state, state.pause))
-        )
-        if not resumable or state.pause is None:
+        if not is_asking(state) or state.pause is None:
             hint = (
                 f"; 'factory retry {run_id}' runs the failed step again"
                 if state.status in _RETRYABLE_STATES
@@ -506,6 +503,7 @@ class Runner:
             message,
             list(waiting.questions) if waiting is not None else [],
             pause_details(state, self.store) if waiting is not None else "",
+            next_steps(state, self.store),
         )
 
     def _loop(self, state: RunState, options: RunOptions) -> tuple[Status, str]:
@@ -1042,8 +1040,8 @@ class Runner:
         self.store.write_text(state.run_id, "pr-body.md", body)
         if not (options.publish or cfg.publish):
             note = (
-                f"Branch '{state.branch}' is ready locally. Nothing was pushed. To push it and open "
-                f'a draft PR: factory resume {state.run_id} --answer "publish" --publish'
+                f"the change is ready on branch '{state.branch}' on this computer; nothing was "
+                "pushed"
             )
             return _Step(pause=Pause("publish", stage.name, "publish", note, note))
         try:
@@ -1207,6 +1205,41 @@ def _answered(state: RunState, pause: Pause) -> bool:
 
 def _goes_ahead(answer: str, word: str) -> bool:
     return answer.strip().strip(".!").lower() in GO_AHEAD | {word}
+
+
+def is_asking(state: RunState) -> bool:
+    """True when the run stands still until a person answers."""
+    return state.pause is not None and (
+        state.status in (Status.WAITING_ON_HUMAN.value, Status.PUBLISH_FAILED.value)
+        or (state.status in _CUT_OFF and not _answered(state, state.pause))
+    )
+
+
+def next_steps(state: RunState, store: RunStore) -> list[str]:
+    """What a person can do now, as lines with a command to copy."""
+    run, pause = f"factory resume {state.run_id}", state.pause
+    if pause is not None and is_asking(state):
+        if pause.kind == "publish":
+            return [
+                f"see the change:         git diff {state.base_branch}...{state.branch}",
+                f'open it as a draft PR:  {run} --answer "publish" --publish',
+                "keep it here:           do nothing",
+            ]
+        if pause.kind == "request":
+            return [f'build it:  {run} --answer "build"', "leave it:  do nothing"]
+        lines = [f'answer in your own words:  {run} --answer "I approve, and ..."']
+        if pause.questions and all(q.recommendation for q in pause.questions):
+            lines.append(f"approve with every recommended answer:  {run} --accept-recommended")
+        return lines
+    if state.status in _RETRYABLE_STATES:
+        lines = []
+        last = state.checks[-1] if state.checks else None
+        if state.status == Status.IMPLEMENT_FAILED.value and last is not None and last.log:
+            log = store.run_dir(state.run_id) / "implement" / last.log
+            if log.is_file():
+                lines.append(f"read the whole test output:  {log}")
+        return [*lines, f"run the failed step again:   factory retry {state.run_id}"]
+    return []
 
 
 def pause_details(state: RunState, store: RunStore) -> str:

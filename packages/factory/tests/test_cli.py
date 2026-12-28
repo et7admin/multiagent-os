@@ -521,3 +521,24 @@ def test_init_can_choose_the_two_agents(tmp_path: Path) -> None:
     assert {s.harness for s in config.scorers.values()} == {"codex"}
     assert main(["init", "--path", str(tmp_path / "b"), "--builder", "codex"]) == 20
     assert not (tmp_path / "b").exists()
+
+
+def test_init_in_a_folder_of_its_own_points_at_the_repository(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "workers").mkdir()
+    assert main(["init", "--path", str(repo)]) == 30
+    assert "--path factory" in capsys.readouterr().err
+    assert main(["init", "--path", str(repo / "factory")]) == 0
+    said = capsys.readouterr().out
+    assert ".gitignore" in said and load_config(repo / "factory" / "factory.toml").repo_path == repo
+
+
+def test_every_stop_says_what_to_do_next(
+    factory_dir: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig = make_rig(factory_dir, repo, claude=[ProcResult(1, "", "boom", 0.1)])
+    assert run_cli(rig, "run", "--request", "x") == 40
+    assert "factory retry cli-1" in capsys.readouterr().out
+    assert run_cli(rig, "status", "cli-1") == 0
+    assert "Next:\n  run the failed step again:   factory retry cli-1" in capsys.readouterr().out

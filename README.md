@@ -67,7 +67,11 @@ cd path/to/your/repo
 factory init --example single-repo --builder claude --reviewer codex
 ```
 
-Open `factory.toml`, set `github` and `test_cmd`, and commit the new files.
+Open `factory.toml` and set `github` and `test_cmd`. Commit the new files and `.gitignore`. Then create the label that marks requests for the factory:
+
+```
+gh label create factory:single-repo
+```
 
 **3. Check, look, run.**
 
@@ -77,7 +81,7 @@ factory run --request "Fix the off-by-one in pagination" --dry-run
 factory run --request "Fix the off-by-one in pagination"
 ```
 
-Nothing leaves your computer until you add `--publish`. The run stops when it needs you and prints what to type next. More in the [factory README](packages/factory/README.md).
+Nothing leaves your computer until you add `--publish`. The run stops when it needs you and prints what to type next, including the command that shows you the change. The short name `factory` lasts until you close the window; repeat its line to get it back. More in the [factory README](packages/factory/README.md).
 
 ## Status
 

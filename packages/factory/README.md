@@ -108,7 +108,7 @@ If the issue was written by someone who does not belong to the repository, the r
 | `factory doctor [--json] [--offline \| --live]` | Validate config and check tools, sign-in, repo state, gh repo and label. `--offline` skips every check that contacts an account. `--live` also asks each agent to repeat a code word, which uses some tokens. |
 | `factory intake [--limit N] [--json]` | List open issues with the label and no factory run. |
 | `factory run (--issue N \| --request TEXT) [--publish] [--post] [--json] [--dry-run]` | Run one work item. |
-| `factory resume RUN_ID (--answer TEXT \| --accept-recommended) [--publish] [--post] [--json]` | Continue a run waiting at a gate, or retry a failed publish. If a gate comment could not be posted, this answers the gate; the questions are in the output and in `factory status`. `--accept-recommended` takes the recommended answer to every question. |
+| `factory resume RUN_ID (--answer TEXT \| --accept-recommended) [--publish] [--post] [--json]` | Continue a run waiting at a gate, or retry a failed publish. If a gate comment could not be posted, this answers the gate; the questions are in the output and in `factory status`. `--accept-recommended` takes the recommended answer to every question, and so approves what the gate shows. |
 | `factory retry RUN_ID [--publish] [--post] [--json]` | Run the step that failed or was interrupted again, keeping the steps before it. |
 | `factory status [RUN_ID] [--json]` | List runs or show one. |
 | `factory score RUN_ID [--json]` | Run the sampled scorers against a run. |
@@ -118,7 +118,7 @@ With `--json`, the last line printed to stdout by `run` and `resume` is `{"run_i
 
 ### Run records
 
-Each run lives in `.factory/runs/<run-id>/` next to `factory.toml`: `state.json`, `events.jsonl`, and one folder per stage with `prompt.md`, `stdout.txt`, `stderr.txt`, `result.json` and `meta.json`. The `.factory/` folder is git-ignored by `factory init`.
+Each run lives in `.factory/runs/<run-id>/` next to `factory.toml`: `state.json`, `events.jsonl`, and one folder per stage with `prompt.md`, `stdout.txt`, `stderr.txt`, `result.json` and `meta.json`. The output of every test run is in `implement/`. The `.factory/` folder is git-ignored by `factory init`.
 
 ## What "the tests passed" means
 

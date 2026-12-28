@@ -7,6 +7,7 @@ security sandbox: the agent runs with your user's permissions inside a git workt
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 from collections.abc import Callable, Sequence
@@ -371,6 +372,19 @@ class TestGate:
                     f"{seen}. Exit code 0 is not accepted.\n"
                 )
         return record
+
+
+_FAILED_TEST = re.compile(r"^\s*(?:FAILED|ERROR|FAIL:?|not ok|✖|●|\u00d7)\s+(?!tests?:?\s*$)\S.*")
+
+
+def test_failures(log: str, most: int = 3) -> str:
+    """The tests a log names as failed, or else its last line."""
+    lines = [line.strip() for line in log.splitlines() if line.strip()]
+    named = list(dict.fromkeys(ln[:160] for ln in lines if _FAILED_TEST.match(ln)))
+    if named:
+        more = f" and {len(named) - most} more" if len(named) > most else ""
+        return "failed: " + " | ".join(named[:most]) + more
+    return f"the tests ended with: {lines[-1][:200] if lines else 'no output'}"
 
 
 def failure_reason(result: ProcResult, limit: int = 300) -> str:
@@ -933,10 +947,7 @@ class BuiltinEngine:
                 return outcome
             last_detail = "gate_failed"
             log = (artifacts / gate.log).read_text(encoding="utf-8", errors="replace")
-            last_line = next((ln for ln in reversed(log.splitlines()) if ln.strip()), "no output")
-            outcome.detail = (
-                f"gate_failed: {gate.note}; the tests ended with: {last_line.strip()[:200]}"
-            )
+            outcome.detail = f"gate_failed: {gate.note}; {test_failures(log)}"
             feedback = (
                 "# Previous attempt failed the test gate\n"
                 f"The factory ran `{gate.command}` on a fresh copy of the files you changed. It "

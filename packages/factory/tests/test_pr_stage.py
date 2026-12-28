@@ -82,7 +82,7 @@ def test_without_publish_nothing_leaves_the_machine(
     rig = make_pr_rig(factory_dir, repo, gh=gh)
     outcome = rig.runner.start(REQ, RunOptions())
     assert outcome.status is Status.WAITING_ON_HUMAN and outcome.exit_code == 10
-    assert "ready locally" in outcome.message and "Nothing was pushed" in outcome.message
+    assert "nothing was pushed" in outcome.message and "git diff" in outcome.next_steps[0]
     assert origin_branches(origin) == {"main"}
     assert [
         n for n in gh.names() if n in {"find_pr", "create_draft_pr", "update_pr_body", "comment"}

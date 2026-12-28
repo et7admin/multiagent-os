@@ -19,6 +19,7 @@ Fixes from the first runs with real agents and from an audit.
 - `factory init --builder` and `--reviewer` choose which AIs build and review.
 - A run you stop ends as `interrupted` (exit 130). `factory retry` goes on from there, also when the computer went down in the middle.
 - Only one command at a time can work on a run.
+- Every stop and failure ends with the commands you can use next, including the one that shows the change. A failed test run names the tests.
 - `factory retry RUN_ID` runs only the step that failed and keeps the finished ones.
 - `factory doctor --live` sends every agent a small real prompt and checks the answer.
 - Every agent call is recorded with the model asked for, the model the CLI reported and its tokens. They appear in `factory status` and the PR body, and `factory report` totals the tokens.

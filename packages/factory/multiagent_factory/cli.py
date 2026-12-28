@@ -24,12 +24,13 @@ from multiagent_factory.harness import HarnessFactory, default_harness_factory
 from multiagent_factory.proc import ProcRunner, run_process
 from multiagent_factory.records import Clock, RunIdFactory, RunStore, utc_now
 from multiagent_factory.runner import (
-    RETRYABLE,
     Runner,
     RunOptions,
     RunOutcome,
     WorkRequest,
     eligible_issues,
+    is_asking,
+    next_steps,
     pause_details,
 )
 from multiagent_factory.scoring import build_report, format_report, report_json, score_run
@@ -281,30 +282,53 @@ def _cmd_init(args: argparse.Namespace) -> int:
     collisions = [name for name in ("workers", "skills", "scorers") if (dest / name).exists()]
     if collisions:
         _Out.err(
-            f"preflight_failed: {', '.join(collisions)} already exist in {dest}; refusing to overwrite"
+            f"preflight_failed: {', '.join(collisions)} already exist in {dest}; refusing to overwrite. "
+            "Put the factory in a folder of its own: factory init --path factory (with your other "
+            "options), then cd factory"
         )
         return exit_code_for(Status.PREFLIGHT_FAILED)
     written: list[Path] = []
     _copy_tree(source, dest, written, args.builder, args.reviewer)
-    _ensure_gitignore(dest)
+    ignored = _ensure_gitignore(dest)
+    top = _point_at_repository(dest)
     for path in sorted(written):
         _Out.out(f"wrote {path}")
+    if ignored:
+        _Out.out(f"added .factory/ to {dest / '.gitignore'}")
+    if top:
+        _Out.out(f'set repository.path = "{top}", because the project starts there')
     _Out.out("")
-    _Out.out(f"Example '{args.example}' written to {dest}. Next:")
-    _Out.out("  1. Edit factory.toml: set repository.github, repository.test_cmd and the label.")
-    _Out.out("  2. Commit the factory files (the working tree must be clean to run).")
+    _Out.out(f"Example '{args.example}' written to {dest.resolve()}. Next:")
+    _Out.out("  1. Edit factory.toml: set repository.github and repository.test_cmd.")
+    _Out.out("  2. Commit the new files and .gitignore (a run needs a clean working tree).")
     _Out.out("  3. factory doctor")
     _Out.out('  4. factory run --request "describe a small change" --dry-run')
     return 0
 
 
-def _ensure_gitignore(dest: Path) -> None:
+def _point_at_repository(dest: Path) -> str:
+    """Set ``repository.path`` when the factory sits in a folder inside the repository."""
+    here = dest.resolve()
+    top = next((p for p in (here, *here.parents) if (p / ".git").exists()), here)
+    if top == here:
+        return ""
+    up = "/".join([".."] * len(here.relative_to(top).parts))
+    path = dest / DEFAULT_CONFIG
+    text = path.read_text(encoding="utf-8")
+    text = re.sub(r'^path = "\."', f'path = "{up}"', text, count=1, flags=re.MULTILINE)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return up
+
+
+def _ensure_gitignore(dest: Path) -> bool:
+    """Keep run records out of git; True when the file changed."""
     path = dest / ".gitignore"
     existing = path.read_text(encoding="utf-8") if path.exists() else ""
     if ".factory/" in existing.splitlines():
-        return
+        return False
     prefix = "" if not existing or existing.endswith("\n") else "\n"
     path.write_text(f"{existing}{prefix}.factory/\n", encoding="utf-8", newline="\n")
+    return True
 
 
 # --------------------------------------------------------------------------- doctor / intake
@@ -381,6 +405,14 @@ def _cmd_intake(
 # --------------------------------------------------------------------------- run / resume
 
 
+def _print_next(steps: list[str]) -> None:
+    if steps:
+        _Out.out("")
+        _Out.out("Next:")
+        for step in steps:
+            _Out.out(f"  {step}")
+
+
 def _report_outcome(outcome: RunOutcome, wants_json: bool) -> int:
     _Out.out(f"{outcome.status.value} (exit {outcome.exit_code}): {outcome.message}")
     if outcome.details:
@@ -389,17 +421,9 @@ def _report_outcome(outcome: RunOutcome, wants_json: bool) -> int:
         _Out.out("")
     for line in contract.render_questions(outcome.questions):
         _Out.out(line)
-    asking = outcome.status is Status.WAITING_ON_HUMAN or bool(outcome.questions)
-    if asking and outcome.run_id:
-        _Out.out(f'continue with: factory resume {outcome.run_id} --answer "..."')
-        if outcome.questions and all(q.recommendation for q in outcome.questions):
-            _Out.out(
-                f"or take every recommendation: factory resume {outcome.run_id} --accept-recommended"
-            )
     if outcome.record_path is not None:
         _Out.out(f"record: {outcome.record_path}")
-    if outcome.status in RETRYABLE and outcome.run_id:
-        _Out.out(f"run the failed step again with: factory retry {outcome.run_id}")
+    _print_next(outcome.next_steps)
     if wants_json:
         _Out.out(_summary_json(outcome.run_id, outcome.status, outcome.record_path))
     return outcome.exit_code
@@ -476,7 +500,7 @@ def _cmd_status(args: argparse.Namespace, store: RunStore) -> int:
     _Out.out(
         f"run {state.run_id}: {state.status}"
         + (f" (exit {state.exit_code})" if state.exit_code is not None else "")
-        + (f"; it was cut off, so use: factory retry {state.run_id}" if cut_off else "")
+        + ("; it was cut off" if cut_off else "")
     )
     _Out.out(f"work item: {state.work_item.title}")
     _Out.out(
@@ -488,7 +512,7 @@ def _cmd_status(args: argparse.Namespace, store: RunStore) -> int:
         _Out.out(f"pr: {state.pr_url}")
     if state.message:
         _Out.out(f"message: {state.message}")
-    if state.pause:
+    if state.pause and is_asking(state):
         _Out.out(f"waiting at {state.pause.gate!r} ({state.pause.stage}): {state.pause.prompt}")
         _Out.out(pause_details(state, store))
         for line in contract.render_questions(state.pause.questions):
@@ -503,6 +527,8 @@ def _cmd_status(args: argparse.Namespace, store: RunStore) -> int:
             f"agent: {call.stage} {call.harness}, model {describe_model(call)}, "
             f"tokens {describe_tokens(call.total_tokens)}"
         )
+    if not store.is_busy(state.run_id):
+        _print_next(next_steps(state, store))
     return 0
 
 
