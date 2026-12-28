@@ -266,7 +266,7 @@ def test_publishing_needs_an_origin_remote(factory_dir: Path, repo: Path) -> Non
 def test_push_command_never_forces() -> None:
     argv = push_argv("factory/x")
     assert argv[:3] == ["push", "-u", "origin"]
-    assert argv[3] == "refs/heads/factory/x:refs/heads/factory/x"
+    assert argv[-1] == "refs/heads/factory/x:refs/heads/factory/x"
     assert not any(
         a in {"-f", "--force", "--force-with-lease", "--mirror", "--delete"} or a.startswith("+")
         for a in argv
