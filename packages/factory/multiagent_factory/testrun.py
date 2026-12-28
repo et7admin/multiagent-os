@@ -122,13 +122,63 @@ print(json.dumps(found))
 """
 
 
-def _python_of(program: Path) -> str | None:
-    """The Python that ``program`` is, or that it was installed for (``pytest`` beside it)."""
+def _python_of(argv: Sequence[str]) -> list[str] | None:
+    """The Python that a command is, or that it was installed for (``pytest`` beside it)."""
+    program = Path(argv[0])
+    if program.stem.lower() == "py":
+        return [argv[0], *[a for a in argv[1:2] if re.match(r"-\d", a)]]
     if program.stem.lower().startswith("python"):
-        return str(program)
+        return [argv[0]]
     if program.stem.lower() not in ("pytest", "py.test", "nose2", "ward", "coverage"):
         return None
-    return _existing(program.parent / "python") or _existing(program.parent.parent / "python")
+    found = _existing(program.parent / "python") or _existing(program.parent.parent / "python")
+    return [found] if found else None
+
+
+def _in_the_copy(folder: Path, repo: Path, cwd: Path) -> Path | None:
+    """The folder of the copy that stands for ``folder`` of the checkout or of an older run."""
+    if folder.is_relative_to(cwd):
+        return None
+    top = next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
+    roots = [repo] if folder.is_relative_to(repo) else []
+    if top is not None and top != repo and (roots or _belongs_to(top, repo)):
+        roots.insert(0, top)
+    inside = [cwd / folder.relative_to(root) for root in roots]
+    return next((p for p in inside if p.is_dir()), None)
+
+
+def _belongs_to(top: Path, repo: Path) -> bool:
+    """Whether ``top`` is a git worktree of ``repo``."""
+    try:
+        text = (top / ".git").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return Path(text.partition(":")[2].strip()).is_relative_to(repo / ".git")
+
+
+def linked_packages(copy: Path, repo: Path) -> list[str]:
+    """Packages that tests in ``copy`` would load from the checkout, through its ``node_modules``.
+
+    Node looks in every parent folder. With workspaces it finds links there that lead to the
+    original packages, so the tests would run on the old code and pass.
+    """
+    found: list[str] = []
+    for parent in copy.absolute().parents:
+        modules = parent / "node_modules"
+        if not modules.is_dir():
+            continue
+        for entry in sorted(modules.iterdir()):
+            for package in sorted(entry.iterdir()) if entry.name.startswith("@") else [entry]:
+                name = package.relative_to(modules).as_posix()
+                real = package.resolve()
+                if (
+                    real.is_relative_to(repo.resolve())
+                    and "node_modules" not in real.relative_to(repo.resolve()).parts
+                    and not (copy / "node_modules" / name).exists()
+                    and real.is_dir()
+                ):
+                    found.append(name)
+    return found
 
 
 def use_the_copy(command: Command, *, repo: Path, cwd: Path, runner: ProcRunner) -> Command:
@@ -137,22 +187,19 @@ def use_the_copy(command: Command, *, repo: Path, cwd: Path, runner: ProcRunner)
     A project with its packages in subfolders is often installed with links to the original
     checkout. Without this, its tests would run on the old code and pass.
     """
-    python = _python_of(Path(command.argv[0]))
+    python = _python_of(command.argv)
     repo, cwd = repo.absolute(), cwd.absolute()
     if python is None or repo == cwd:
         return command
     try:
-        result = runner([python, "-c", _IMPORT_FOLDERS], cwd=cwd, timeout=60, env=clean_env())
+        result = runner([*python, "-c", _IMPORT_FOLDERS], cwd=cwd, timeout=60, env=clean_env())
         folders = json.loads(result.stdout.strip().splitlines()[-1])
     except (ProcessStartError, ValueError, IndexError):
         return command
     moved: list[str] = []
     for folder in folders if isinstance(folders, list) else []:
-        path = Path(str(folder))
-        if path.is_relative_to(cwd) or not path.is_relative_to(repo):
-            continue
-        inside = cwd / path.relative_to(repo)
-        if inside.is_dir() and str(inside) not in moved:
+        inside = _in_the_copy(Path(str(folder)), repo, cwd)
+        if inside is not None and str(inside) not in moved:
             moved.append(str(inside))
     env = dict(command.env)
     env["PYTHONPATH"] = os.pathsep.join([*moved, env.get("PYTHONPATH", "")]).strip(os.pathsep)
@@ -194,7 +241,28 @@ def problem_with(command: Command, *, cwd: Path, runner: ProcRunner) -> str | No
     return None
 
 
+#: Options of npm, pnpm and yarn that run a script in other folders.
+_ELSEWHERE = frozenset(
+    [
+        "-w",
+        "--workspace",
+        "--workspaces",
+        "-ws",
+        "-r",
+        "--recursive",
+        "-F",
+        "--filter",
+        "-C",
+        "--dir",
+        "--cwd",
+        "--prefix",
+    ]
+)
+
+
 def _missing_script(argv: Sequence[str], cwd: Path) -> str | None:
+    if any(a.split("=")[0] in _ELSEWHERE for a in argv[1:]):
+        return None  # the script is in another package.json
     words = [a for a in argv[1:] if not a.startswith("-")]
     script = words[1] if len(words) > 1 and words[0] in ("run", "run-script") else None
     if script is None and words and words[0] in ("test", "t"):
@@ -226,8 +294,14 @@ def _no_git_sign_in(env: dict[str, str]) -> None:
     env["GIT_TERMINAL_PROMPT"] = "0"
 
 
+def _no_gh_sign_in(env: dict[str, str]) -> None:
+    """Hide the sign-in of ``gh``. It also looks in the system's keyring, unless it has a token."""
+    env["GH_CONFIG_DIR"] = _no_gh_folder()
+    env["GH_TOKEN"] = env["GH_ENTERPRISE_TOKEN"] = "hidden-by-the-factory"
+
+
 def _no_gh_folder() -> str:
-    """A folder that does not exist, so ``gh`` finds no saved sign-in."""
+    """A folder that does not exist, so ``gh`` finds no saved settings."""
     return str(Path(tempfile.gettempdir()) / "multiagent-factory-no-gh-sign-in")
 
 
@@ -244,8 +318,8 @@ def clean_env(keep: Sequence[str] = (), extra: Mapping[str, str] | None = None) 
         if name.upper() in kept or not (SECRET_NAME.search(name) or looks_secret(value))
     }
     _no_git_sign_in(env)
-    if "GH_CONFIG_DIR" not in kept:
-        env["GH_CONFIG_DIR"] = _no_gh_folder()
+    if not kept & {"GH_CONFIG_DIR", *GITHUB_TOKENS}:
+        _no_gh_sign_in(env)
     env.update(extra or {})
     return env
 
@@ -258,7 +332,7 @@ def agent_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
         if k.upper() not in GITHUB_TOKENS and "ASKPASS" not in k.upper()
     }
     _no_git_sign_in(env)
-    env["GH_CONFIG_DIR"] = _no_gh_folder()
+    _no_gh_sign_in(env)
     env.update(extra or {})
     return env
 
@@ -302,17 +376,28 @@ def passed_tests(output: str) -> int | None:
     """How many tests the output says passed, or None when it does not say.
 
     Knows pytest, unittest, jest, vitest and ``node --test``. Used to notice a run that exits 0
-    without having run the tests that ran before.
+    without having run the tests that ran before. A command that tests several packages prints
+    several totals, which are added up.
     """
     text = _ANSI.sub("", output)
-    found: list[tuple[int, int]] = []
+    found: list[int] = []
     for match in re.finditer(r"^=*\s*(?:\d+ \w+, )*(\d+) passed\b[^\n]* in [\d.:]+", text, re.M):
-        found.append((match.start(), int(match.group(1))))
+        found.append(int(match.group(1)))
     for match in re.finditer(r"^\s*Tests:?\s+(?:[^\n]*?\s)?(\d+) passed\b", text, re.M):
-        found.append((match.start(), int(match.group(1))))
+        found.append(int(match.group(1)))
     for match in re.finditer(r"^(?:#|\u2139) pass (\d+)\s*$", text, re.M):
-        found.append((match.start(), int(match.group(1))))
+        found.append(int(match.group(1)))
     for match in re.finditer(r"^Ran (\d+) tests? in [^\n]*\n+(OK|FAILED)([^\n]*)", text, re.M):
         lost = sum(int(n) for n in re.findall(r"(?:failures|errors|skipped)=(\d+)", match.group(3)))
-        found.append((match.start(), int(match.group(1)) - lost))
-    return max(found)[1] if found else None
+        found.append(int(match.group(1)) - lost)
+    return sum(found) if found else None
+
+
+def skipped_tests(output: str) -> int:
+    """How many tests the output says were skipped."""
+    text = _ANSI.sub("", output)
+    summary = r"^(?:=*\s*(?:\d+ \w+, )*\d+ \w+.* in [\d.:]+.*|\s*Tests:?\s.*|OK \(.*|FAILED \(.*)$"
+    lines = "\n".join(m.group(0) for m in re.finditer(summary, text, re.M))
+    counts = re.findall(r"(\d+) skipped|skipped=(\d+)", lines)
+    counts += [(n, "") for n in re.findall(r"^(?:#|\u2139) skipped (\d+)\s*$", text, re.M)]
+    return sum(int(a or b) for a, b in counts)

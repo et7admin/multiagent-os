@@ -29,7 +29,7 @@ from multiagent_factory.changes import (
 )
 from multiagent_factory.config import FactoryConfig, Skill, Worker
 from multiagent_factory.harness import Harness, HarnessError, OutputInvalid, last_json_object
-from multiagent_factory.outgoing import local_secrets
+from multiagent_factory.outgoing import Cleaner, local_secrets
 from multiagent_factory.proc import ProcessStartError, ProcResult, ProcRunner, run_process
 from multiagent_factory.records import (
     Answer,
@@ -45,8 +45,10 @@ from multiagent_factory.testrun import (
     agent_env,
     clean_env,
     fresh_copy,
+    linked_packages,
     passed_tests,
     resolve,
+    skipped_tests,
     use_the_copy,
 )
 from multiagent_factory.usage import make_invocation, usage_from_counts
@@ -67,6 +69,9 @@ class GitError(Exception):
     def __init__(self, message: str, detail: str = "") -> None:
         super().__init__(message)
         self.detail = detail
+
+
+_REMOTE = ("fetch", "push")
 
 
 class Git:
@@ -97,7 +102,11 @@ class Git:
         if exe is None:
             raise GitError("git is not on PATH")
         try:
-            return self._runner([exe, *args], cwd=cwd, timeout=timeout, input_text=input_text)
+            # A project's git hooks can run code from the change, so they get no tokens either.
+            env = None if args[0] in _REMOTE else clean_env()
+            return self._runner(
+                [exe, *args], cwd=cwd, timeout=timeout, input_text=input_text, env=env
+            )
         except ProcessStartError as exc:
             raise GitError(str(exc)) from exc
 
@@ -367,18 +376,26 @@ class TestGate:
                 if ready is not None and ready.exit_code != 0:
                     ready.note = f"fresh copy of {commit[:8]}"
                     return ready
+                links = linked_packages(copy, cfg.repo_path)
+                if links:
+                    raise FactoryError(
+                        Status.PREFLIGHT_FAILED,
+                        f"the tests would use the original {', '.join(links[:3])} instead of the "
+                        "changed code, because node_modules links to it. Set repository.setup_cmd, "
+                        'for example "npm ci", so that each copy gets its own node_modules',
+                    )
                 record = self.tests(copy, cfg, label, log)
         except GitError as exc:
             raise FactoryError(
                 Status.IMPLEMENT_FAILED,
                 f"cannot make a fresh copy to test: {exc} {exc.detail}".strip(),
             ) from exc
-        after = passed_tests(log.read_text(encoding="utf-8", errors="replace"))
+        output = log.read_text(encoding="utf-8", errors="replace")
+        after, skipped = passed_tests(output), skipped_tests(output)
         record.note = f"fresh copy of {commit[:8]}"
         if after is not None:
-            record.note += f", {after} passed" + (
-                f" ({before} before)" if before is not None else ""
-            )
+            record.note += f", {after} passed" + (f", {skipped} skipped" if skipped else "")
+            record.note += f" ({before} before)" if before is not None else ""
         if record.exit_code == 0 and before and (after is None or after < before):
             seen = "no count of passed tests" if after is None else f"only {after} passed"
             record.exit_code = 1
@@ -874,6 +891,7 @@ class BuiltinEngine:
         if baseline.is_file():
             before = passed_tests(baseline.read_text(encoding="utf-8", errors="replace"))
         feedback = req.notice
+        subject = Cleaner(cfg.repo_path)(req.item.title)[:72].strip() or "Change by the factory"
         last_detail = "gate_failed"
         summary = ""
         for attempt in range(1, cfg.max_attempts + 1):
@@ -940,7 +958,7 @@ class BuiltinEngine:
             try:
                 left_out, hidden = self._commit(
                     wt,
-                    f"factory: {req.run_id} attempt {visit}.{attempt}",
+                    f"{subject}\n\nMade by multiagent-factory in run {req.run_id}.",
                     outcome.branch,
                     base_commit,
                 )

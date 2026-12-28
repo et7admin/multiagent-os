@@ -70,7 +70,7 @@ factory init --example issue-to-pr        # or: single-repo
 
 For example, `factory init --example issue-to-pr --builder codex --reviewer agy` needs no `claude`.
 
-Edit `factory.toml`: set `repository.github` (`owner/name`), `repository.test_cmd` and `label`. Create the label on GitHub, commit the factory files, then check the setup:
+Edit `factory.toml`: set `repository.github` (`owner/name`), `repository.test_cmd` and `label`. Create the label on GitHub, commit and push the factory files, then check the setup:
 
 ```
 factory doctor                            # config, tools, sign-in, gh repo and label
@@ -133,7 +133,7 @@ The factory runs your `test_cmd` itself, on a **fresh copy of exactly the commit
 
 Everything the builder made becomes **one commit** on the run's own branch, wherever the builder put it. Rejected attempts are not in the history that gets pushed. The reviewer gets the diff of exactly the commit that was tested, and if a reviewer changes files or commits, that is undone.
 
-Python tests import from the copy, also when the project is installed with links to your checkout (an "editable" install). If a change does touch an existing test, the draft names the file.
+Python tests import from the copy, also when the project is installed with links to your checkout (an "editable" install). In a project with npm, pnpm or yarn workspaces, set `setup_cmd`: without it Node would load the original packages, so the factory stops and says so. If a change touches an existing test whose name follows a common pattern, the draft names the file.
 
 A pass also has to run at least as many tests as passed before the change, when the output of the test tool shows the number (pytest, unittest, jest, vitest, `node --test`).
 
@@ -192,12 +192,12 @@ Command-line usage errors exit with 2 (the `argparse` default).
 
 - **Humans merge.** The code never calls `gh pr merge` and has no merge path. A test scans the source for it.
 - **Remote writes are opt-in.** Nothing is pushed or opened without `--publish` (or `defaults.publish = true`). Gate comments are posted only with `--post`.
-- **No force pushes, no base-branch writes.** The only push is `git push -u origin refs/heads/<branch>:refs/heads/<branch>` for the factory's own branch, and the factory refuses to publish the base branch.
+- **No force pushes, no base-branch writes.** The only push is the factory's own branch (`refs/heads/<branch>:refs/heads/<branch>`), without tags or submodules, and the factory refuses to publish the base branch.
 - **No shell.** Every subprocess uses an argument list. On timeout the whole process tree is killed, and whatever a finished command left running is ended too. If the factory itself is killed by force, its agents end with it on Windows. On macOS and Linux an agent can live on after a `kill -9`: check before you retry.
-- **Read-only stages.** Non-implement stages run `claude` with `--tools "Read,Glob,Grep"` and `codex` with `--sandbox read-only`. `agy` has no verified read-only switch, so its read-only behaviour rests on the prompt.
+- **Read-only stages.** `claude` never gets the services connected to your account (`--strict-mcp-config`). Non-implement stages run it with `--tools "Read,Glob,Grep"` and `codex` with `--sandbox read-only`. `agy` has no verified read-only switch, so its read-only behaviour rests on the prompt.
 - **Strangers cannot start a build.** An issue by someone outside the repository waits for your `build` (or a plain `approved` to its description). The factory checks that word itself; no AI decides what you meant. Their comments are never given to an agent, and `--post` puts no agent text on their issue.
-- **The easy ways to your GitHub sign-in are closed** for tests and agents: `gh`, its tokens, and git's saved logins. SSH keys, and anything else your account can read, are not. Tests also get no environment variables that look like secrets.
-- **Posted text is cleaned.** Known key formats, secrets in your `.env` files and your home folder are removed from pull requests and comments, and nothing in them can notify people, close issues or load images.
+- **The easy ways to your GitHub sign-in are closed** for tests and agents: `gh`, its tokens, and git's saved logins. That includes your project's git hooks when the factory commits. SSH keys, and anything else your account can read, are not. Tests also get no environment variables that look like secrets.
+- **Posted text is cleaned.** Known key formats, secrets in your `.env` files (by name or look, 8 characters or more) and your home folder are removed from pull requests and comments, and nothing in them can notify people, close issues or load images.
 - **What you see is what is pushed.** One commit: the one that was tested and reviewed. If the branch moved since, publishing is refused.
 - **One command at a time.** A second command on the same run is refused.
 - **Untrusted text is fenced.** Issue text, comments and diffs go into prompts inside tagged blocks marked as data. This reduces prompt-injection risk; it does not remove it.

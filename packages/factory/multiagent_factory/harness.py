@@ -84,7 +84,9 @@ def last_json_object(text: str) -> dict[str, object] | None:
 
 
 def _compact(schema: dict[str, object]) -> str:
-    return json.dumps(schema, separators=(",", ":"))
+    """The schema for a command line. ``claude`` refuses one that names its JSON Schema version."""
+    plain = {key: value for key, value in schema.items() if key != "$schema"}
+    return json.dumps(plain, separators=(",", ":"))
 
 
 class _BaseHarness:
@@ -150,6 +152,7 @@ class ClaudeHarness(_BaseHarness):
         if schema is not None:
             argv += ["--json-schema", _compact(schema)]
         argv += ["--permission-mode", "acceptEdits", "--no-session-persistence"]
+        argv += ["--strict-mcp-config"]  # no mail, chat or other service connected to the account
         if model:
             argv += ["--model", model]
         if not writable:

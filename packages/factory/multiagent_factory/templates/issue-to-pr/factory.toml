@@ -23,7 +23,8 @@ test_cmd = "python -m pytest -q"          # the gate: the factory runs this itse
 # builtin engine: existing files the agent may not edit
 protected = [
   ".github/**", "**/conftest.py", "**/tests/**", "**/test/**", "**/__tests__/**",
-  "**/test_*.py", "**/*_test.*", "**/*.test.*", "**/*.spec.*",
+  "**/test_*.py", "**/*_test.*", "**/*.test.*", "**/*.spec.*", "**/tests.py", "**/test.*",
+  "**/*-test.*", "**/*_spec.*", "**/*Test.java", "**/*Tests.cs",
 ]
 
 [defaults]
@@ -73,7 +74,7 @@ prompt = """
 Write the shortest specification that resolves the ambiguity: desired behaviour, non-goals and
 validation criteria. Put the spec text in the output named "spec". Do not implement.
 """
-gate = { name = "spec-review", prompt = "Ask the requester to approve, change or cancel the spec." }
+gate = { name = "spec-review", prompt = "Read the description below. Approve it, ask for a change, or cancel." }
 routes = [
   { to = "spec",      when = "The human asked for changes to the spec." },
   { to = "implement", when = "The human approved the spec." },

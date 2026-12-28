@@ -31,7 +31,7 @@ _SECRET_VALUE = re.compile(
     re.DOTALL,
 )
 _URL_LOGIN = re.compile(
-    r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@(?!(?:localhost|127\.0\.0\.1|(?:[\w-]+\.)*example\.\w+)\b))"
+    r"(?<=://)[^/\s:@]*:[^/\s@]+(?=@(?!(?:localhost|127\.0\.0\.1|(?:[\w-]+\.)*example\.\w+)\b))"
 )
 _RANDOM = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9_+/=.-]{16,}")
 _SKIP_FOLDERS = frozenset({".git", ".factory", "node_modules", ".venv", "venv", "__pycache__"})
@@ -50,8 +50,15 @@ def looks_secret(value: str) -> bool:
 
 def hard_to_guess(value: str) -> bool:
     """False for values such as ``postgres``, which also occur in ordinary text."""
-    mixed = any(c.isdigit() for c in value) and any(c.isalpha() for c in value)
-    return (mixed and len(value) >= 12) or (len(value) >= 20 and " " not in value)
+    return len(value) >= 8 and not (len(value) < 12 and re.fullmatch(r"[a-z]+|[A-Z]+", value))
+
+
+def _env_value(raw: str) -> str:
+    """The value of a line in a ``.env`` file, without its quotes and without a comment."""
+    raw = raw.strip()
+    if raw[:1] in ("'", '"') and (end := raw.find(raw[0], 1)) > 0:
+        return raw[1:end]
+    return re.split(r"\s#", raw, maxsplit=1)[0].strip()
 
 
 def _env_files(repo: Path, depth: int = 4) -> list[Path]:
@@ -80,7 +87,7 @@ def local_secrets(repo: Path) -> list[str]:
             continue
         for line in lines:
             name, sep, value = line.partition("=")
-            value = value.strip().strip("\"'")
+            value = _env_value(value)
             random = _RANDOM.fullmatch(value) and (len(value) >= 24 or value.lower() != value)
             if sep and (SECRET_NAME.search(name.strip()) or random):
                 values.add(value)
@@ -116,6 +123,7 @@ def redact(text: str, secrets: Iterable[str] = (), home: Path | None = None) -> 
 
 def inert(text: str) -> str:
     """Stop GitHub from acting on ``text``: mentions, issue references, HTML and images."""
+    text = re.sub(r"&(?=#|[A-Za-z]+;)", "&" + _GAP, text)  # "&#64;name" is a mention too
     text = re.sub(r"<(?=[A-Za-z/!?])", "<" + _GAP, text)
     text = re.sub(r"@(?=[A-Za-z0-9])", "@" + _GAP, text)
     text = re.sub(r"#(?=\d)", "#" + _GAP, text)

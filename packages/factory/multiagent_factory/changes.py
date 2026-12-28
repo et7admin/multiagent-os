@@ -20,6 +20,7 @@ FORBIDDEN_ADDED: tuple[str, ...] = (
     "collect_ignore",
     "xfail",
     "unittest.skip",
+    "unittest import skip",
     "SkipTest",
     "skipTest(",
     "__test__ = False",
@@ -105,6 +106,12 @@ TEST_FILES: tuple[str, ...] = (
     "**/*_test.*",
     "**/*.test.*",
     "**/*.spec.*",
+    "**/tests.py",
+    "**/test.*",
+    "**/*-test.*",
+    "**/*_spec.*",
+    "**/*Test.java",
+    "**/*Tests.cs",
 )
 _PYPROJECT_TOOLS = ("pytest", "coverage", "tox", "nox", "hatch", "poe", "pdm")
 _PACKAGE_KEYS = ("scripts", "jest", "vitest", "mocha", "ava", "tap", "c8", "nyc")
@@ -217,10 +224,13 @@ def private_data(
         elif any(h in text.lower() for h in homes):
             problems.append(f"private_path: {file} adds this computer's home folder")
     for file, raw in new_files:
+        if is_protected(file, allowed):
+            continue
+        plain = raw.replace(b"\0", b"").decode("latin-1")  # also reads UTF-16
+        if looks_secret(plain) or any(s in plain for s in known):
+            problems.append(f"secret: {file} contains a key, a password or another secret")
         lowered = raw.lower()
-        if not is_protected(file, allowed) and any(
-            h.encode() in lowered or h.encode("utf-16-le") in lowered for h in homes
-        ):
+        if any(h.encode() in lowered or h.encode("utf-16-le") in lowered for h in homes):
             problems.append(f"private_path: {file} contains this computer's home folder")
     return list(dict.fromkeys(problems))
 
@@ -277,7 +287,13 @@ def test_setup_violations(
         elif name in ("pyproject.toml", "package.json"):
             if _project_file_changed(path, name, base, head, read):
                 what = "changes its test settings"
-        elif status == "A" and top.removesuffix(".py") in shadows and path.endswith(".py"):
+        elif (
+            status == "A"
+            and top.removesuffix(".py") in shadows
+            # A folder without this file never hides a standard module.
+            and path.removeprefix("src/") in (top, f"{top}/__init__.py")
+            and path.endswith(".py")
+        ):
             what = "would be loaded instead of a standard or test module"
         if what:
             problems.append(f"test_setup: {path} {what}")
@@ -304,11 +320,13 @@ def leftover_note(paths: Sequence[str], limit: int = 5) -> str:
 
 
 def read_new_files(root: Path, changes: Sequence[tuple[str, str]]) -> list[tuple[str, bytes]]:
-    """Contents of added files, up to 5 MB each."""
+    """Contents of added files and of changed binary ones, up to 5 MB each."""
     rows: list[tuple[str, bytes]] = []
     for status, path in changes:
         target = root / path
-        if status == "A" and target.is_file() and not target.is_symlink():
+        if status != "D" and target.is_file() and not target.is_symlink():
             with target.open("rb") as handle:
-                rows.append((path, handle.read(5_000_000)))
+                raw = handle.read(5_000_000)
+            if status == "A" or b"\0" in raw:
+                rows.append((path, raw))
     return rows

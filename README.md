@@ -67,7 +67,7 @@ cd path/to/your/repo
 factory init --example single-repo --builder claude --reviewer codex
 ```
 
-Open `factory.toml` and set `github` and `test_cmd`. Commit the new files and `.gitignore`. Then create the label that marks requests for the factory:
+Open `factory.toml` and set `github` and `test_cmd`. For an npm project `test_cmd` can be `npm test`. **Commit and push** the new files and `.gitignore`: a draft is only opened from a main branch that GitHub also has. Then create the label that marks requests for the factory:
 
 ```
 gh label create factory:single-repo

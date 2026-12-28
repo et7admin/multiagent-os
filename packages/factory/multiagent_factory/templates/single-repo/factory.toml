@@ -23,7 +23,8 @@ test_cmd = "python -m pytest -q"          # the gate: the factory runs this itse
 # builtin engine: existing files the agent may not edit
 protected = [
   ".github/**", "**/conftest.py", "**/tests/**", "**/test/**", "**/__tests__/**",
-  "**/test_*.py", "**/*_test.*", "**/*.test.*", "**/*.spec.*",
+  "**/test_*.py", "**/*_test.*", "**/*.test.*", "**/*.spec.*", "**/tests.py", "**/test.*",
+  "**/*-test.*", "**/*_spec.*", "**/*Test.java", "**/*Tests.cs",
 ]
 
 [defaults]

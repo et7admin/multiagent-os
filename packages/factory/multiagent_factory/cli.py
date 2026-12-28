@@ -335,7 +335,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
     _Out.out("")
     _Out.out(f"Example '{args.example}' written to {dest.resolve()}. Next:")
     _Out.out("  1. Edit factory.toml: set repository.github and repository.test_cmd.")
-    _Out.out("  2. Commit the new files and .gitignore (a run needs a clean working tree).")
+    _Out.out("  2. Commit and push the new files and .gitignore.")
     _Out.out("  3. factory doctor")
     _Out.out('  4. factory run --request "describe a small change" --dry-run')
     return 0
@@ -456,6 +456,8 @@ def _report_outcome(outcome: RunOutcome, wants_json: bool) -> int:
         _Out.out("")
     for line in contract.render_questions(outcome.questions):
         _Out.out(line)
+    if outcome.pr_url:
+        _Out.out(f"draft pull request: {outcome.pr_url}")
     if outcome.record_path is not None:
         _Out.out(f"record: {short_path(outcome.record_path)}")
     _print_next(outcome.next_steps)

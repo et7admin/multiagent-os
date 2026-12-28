@@ -171,7 +171,7 @@ class GhCli:
             ["label", "list", "--repo", repo, "--search", label, "--limit", "100", "--json", "name"]
         )
         try:
-            rows = json.loads(out)
+            rows = json.loads(out or "[]")  # it prints nothing when there are no labels
         except json.JSONDecodeError as exc:
             raise GitHubError(f"gh label list returned invalid JSON: {exc}") from exc
         names = (

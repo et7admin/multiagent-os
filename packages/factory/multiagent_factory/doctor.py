@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import shutil
 from collections.abc import Callable
@@ -15,7 +16,7 @@ from multiagent_factory.github import GitHubClient, GitHubError
 from multiagent_factory.harness import Harness, HarnessError, HarnessFactory, OutputInvalid
 from multiagent_factory.proc import ProcessStartError, ProcRunner, run_process
 from multiagent_factory.statuses import ConfigError, Status, exit_code_for
-from multiagent_factory.testrun import CommandNotFound, problem_with, resolve
+from multiagent_factory.testrun import CommandNotFound, linked_packages, problem_with, resolve
 from multiagent_factory.usage import describe_tokens, same_model
 
 PASS = "PASS"
@@ -259,16 +260,41 @@ def _engine_checks(
     checks = [_command_check(config, "test command", config.test_cmd, which, runner)]
     if config.setup_cmd.strip():
         checks.append(_command_check(config, "setup command", config.setup_cmd, which, runner))
-    elif (config.repo_path / "package.json").is_file() and not _finds_node_modules(config):
+    elif links := linked_packages(config.runs_dir / "run", config.repo_path):
+        checks.append(
+            Check(
+                "setup command",
+                FAIL,
+                f"node_modules links to {', '.join(links[:3])} in this repository, so tests would "
+                'run on the old code; set repository.setup_cmd, for example "npm ci"',
+            )
+        )
+    elif (needed := _node_setup(config.repo_path)) and not _finds_node_modules(config):
         checks.append(
             Check(
                 "setup command",
                 WARN,
-                "tests run in a fresh copy, which has no node_modules; set repository.setup_cmd, "
-                'for example "npm ci"',
+                "tests run in a fresh copy, which has no node_modules; set "
+                f'repository.setup_cmd = "{needed}"',
             )
         )
     return checks
+
+
+def _node_setup(repo: Path) -> str:
+    """The command that installs what ``package.json`` needs, or "" when it needs nothing."""
+    try:
+        data = json.loads((repo / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict) or not (data.get("dependencies") or data.get("devDependencies")):
+        return ""
+    locks = {
+        "package-lock.json": "npm ci",
+        "pnpm-lock.yaml": "pnpm install --frozen-lockfile",
+        "yarn.lock": "yarn install --frozen-lockfile",
+    }
+    return next((cmd for lock, cmd in locks.items() if (repo / lock).is_file()), "npm install")
 
 
 def _finds_node_modules(config: FactoryConfig) -> bool:

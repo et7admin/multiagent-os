@@ -131,6 +131,7 @@ class RunOutcome:
     questions: list[Question] = field(default_factory=list)
     details: str = ""  # what the person needs to read before answering
     next_steps: list[str] = field(default_factory=list)
+    pr_url: str = ""
 
 
 def _noop(_: str) -> None:
@@ -339,7 +340,7 @@ class Runner:
         except (FileNotFoundError, ValueError) as exc:
             return self._refused(None, Status.PREFLIGHT_FAILED, str(exc))
         # The lock is ours, so a run that still says "running" was cut off without a word.
-        if state.status not in _RETRYABLE_STATES:
+        if not _can_retry(state):
             hint = (
                 "; it is waiting for an answer, so use 'factory resume'"
                 if state.pause is not None
@@ -412,7 +413,7 @@ class Runner:
         if not is_asking(state) or state.pause is None:
             hint = (
                 f"; 'factory retry {run_id}' runs the failed step again"
-                if state.status in _RETRYABLE_STATES
+                if _can_retry(state)
                 else ""
             )
             return self._refused(
@@ -505,6 +506,7 @@ class Runner:
             list(waiting.questions) if waiting is not None else [],
             pause_details(state, self.store) if waiting is not None else "",
             next_steps(state, self.store),
+            state.pr_url,
         )
 
     def _loop(self, state: RunState, options: RunOptions) -> tuple[Status, str]:
@@ -853,6 +855,10 @@ class Runner:
             self._tidy(state, before)
         gate = stage.gate
         self._check_route(stage, parsed.route, gated=gate is not None)
+        if worker.role == "review" and not parsed.summary.strip():
+            raise FactoryError(
+                Status.WORKER_OUTPUT_INVALID, f"the review by {worker.harness} says nothing"
+            )
         state.stage_log.append(
             StageEntry(
                 state.seq,
@@ -865,9 +871,13 @@ class Runner:
             )
         )
         if worker.role == "review":
-            state.review_notes.append(
-                f"{stage.name} ({worker.harness}) -> {parsed.route or '(gate)'}: {parsed.summary.strip()}"
-            )
+            verdict = f"{stage.name} ({worker.harness}) -> {parsed.route or '(gate)'}: "
+            details = [
+                f"**{name.replace('_', ' ').capitalize()}**\n\n{value.strip()}"
+                for name, value in parsed.outputs.items()
+                if value.strip()
+            ]
+            state.review_notes.append("\n\n".join([verdict + parsed.summary.strip(), *details]))
         self.store.save(state)
         if gate is not None and gate.final:
             return _Step(route=END, final=True, summary=parsed.summary, questions=parsed.questions)
@@ -934,7 +944,7 @@ class Runner:
             return None
         # Only a plain go-ahead counts, and code checks it. An agent that has read the stranger's
         # text decides what a longer answer means, and it can be talked into misreading a "no".
-        if state.answers and _goes_ahead(state.answers[-1].text, "build"):
+        if state.answers and _approves_build(state.answers[-1]):
             return None
         who = item.author or "someone the factory cannot identify"
         return Pause(
@@ -1243,8 +1253,21 @@ def _answered(state: RunState, pause: Pause) -> bool:
     )
 
 
+def _approves_build(answer: Answer) -> bool:
+    """A "yes" counts only when the question was whether to build, not one an agent asked."""
+    if answer.gate == "request":
+        return _goes_ahead(answer.text, "build")
+    return answer.text.strip().strip(".!").lower() in {"build", "approve", "approved"}
+
+
 def _goes_ahead(answer: str, word: str) -> bool:
     return answer.strip().strip(".!").lower() in GO_AHEAD | {word}
+
+
+def _can_retry(state: RunState) -> bool:
+    """A failed step, or one that could not start although earlier steps had finished."""
+    stopped = state.status == Status.PREFLIGHT_FAILED.value and bool(state.stage_log)
+    return state.status in _RETRYABLE_STATES or stopped
 
 
 def is_asking(state: RunState) -> bool:
@@ -1260,18 +1283,24 @@ def next_steps(state: RunState, store: RunStore) -> list[str]:
     run, pause = f"factory resume {state.run_id}", state.pause
     if pause is not None and is_asking(state):
         if pause.kind == "publish":
+            ahead = [f"push '{state.base_branch}' first:      git push origin {state.base_branch}"]
             return [
+                *(ahead if "not on origin" in state.message else []),
                 f"see the change:         git diff {state.base_branch}...{state.branch}",
                 f'open it as a draft PR:  {run} --answer "publish" --publish',
                 "keep it here:           do nothing",
             ]
         if pause.kind == "request":
             return [f'build it:  {run} --answer "build"', "leave it:  do nothing"]
-        lines = [f'answer in your own words:  {run} --answer "I approve, and ..."']
+        lines = [
+            f'approve it:  {run} --answer "Approved."',
+            f'change it:   {run} --answer "Change this first: ..."',
+            f'stop here:   {run} --answer "Cancel this."',
+        ]
         if pause.questions and all(q.recommendation for q in pause.questions):
-            lines.append(f"approve with every recommended answer:  {run} --accept-recommended")
+            lines.append(f"approve it with every recommended answer:  {run} --accept-recommended")
         return lines
-    if state.status in _RETRYABLE_STATES:
+    if _can_retry(state):
         lines = []
         last = state.checks[-1] if state.checks else None
         if state.status == Status.IMPLEMENT_FAILED.value and last is not None and last.log:
@@ -1320,7 +1349,8 @@ def _gate_pause(stage: Stage, summary: str, questions: list[Question] | None) ->
 
 def push_argv(branch: str) -> list[str]:
     """The only push the factory ever runs: no force flags, upstream set, explicit refspec."""
-    return ["push", "-u", "origin", f"refs/heads/{branch}:refs/heads/{branch}"]
+    only = ["--no-follow-tags", "--recurse-submodules=no"]  # whatever git's own settings say
+    return ["push", "-u", "origin", *only, f"refs/heads/{branch}:refs/heads/{branch}"]
 
 
 def _gate_comment(state: RunState, pause: Pause, clean: Cleaner, *, resumable: bool = True) -> str:
@@ -1413,7 +1443,7 @@ def build_pr_body(state: RunState, config: FactoryConfig, clean: Cleaner | None 
     lines += ["", "## Review verdict", ""]
     if state.review_notes:
         for note in state.review_notes:
-            lines += [clean.quote(note, MAX_QUOTE), ""]
+            lines += [clean.quote(note, MAX_DESCRIPTION), ""]
     else:
         lines.append("No independent review result is recorded for this branch.")
     start = impl[-1].seq if impl else 0

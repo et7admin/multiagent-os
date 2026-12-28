@@ -96,7 +96,8 @@ def test_code_under_test_gets_no_tokens(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("HARMLESS", "ghp_" + "x" * 30)
     monkeypatch.setenv("APP_MODE", "test")
     env = clean_env()
-    assert not {"GH_TOKEN", "MY_API_KEY", "DATABASE_URL", "HARMLESS"} & set(env)
+    assert not {"MY_API_KEY", "DATABASE_URL", "HARMLESS"} & set(env)
+    assert env["GH_TOKEN"] == "hidden-by-the-factory"  # stops gh from asking the keyring
     assert (
         env["APP_MODE"] == "test"
         and env["GIT_TERMINAL_PROMPT"] == "0"
@@ -105,7 +106,7 @@ def test_code_under_test_gets_no_tokens(monkeypatch: pytest.MonkeyPatch) -> None
     assert not Path(env["GH_CONFIG_DIR"]).exists()
     assert clean_env(keep=["DATABASE_URL"])["DATABASE_URL"].startswith("postgres")
     agent = agent_env()
-    assert "GH_TOKEN" not in agent and agent["MY_API_KEY"] == "b"
+    assert agent["GH_TOKEN"] != "a" and agent["MY_API_KEY"] == "b"
 
 
 @pytest.mark.parametrize(

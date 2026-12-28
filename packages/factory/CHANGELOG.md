@@ -12,6 +12,10 @@ Fixes from the first runs with real agents and from an audit.
 - Tests and agents run without `gh`'s sign-in, GitHub tokens and git's saved logins. Tests also run without environment variables that look like secrets. SSH keys and files are not hidden.
 - Text that agents wrote is cleaned before it is posted: keys, `.env` secrets, the home folder, mentions, issue references, HTML and images.
 - A change that contains a key or a path in the home folder is rejected, and a run is always pushed as one commit, so a rejected attempt is not in the history.
+- A run stops when Node would test the original packages of a workspace instead of the changed ones. Counts of passed tests cover every package, and skipped tests are shown.
+- The draft shows the reviewer's findings and merge risk, not only the summary. A review that says nothing is refused.
+- Works with current versions of `claude`, which refused the answer format the factory sent, so that no run with it could start.
+- Git hooks run without tokens, `claude` runs without the services connected to your account, and a push never takes tags along.
 - A change to a workflow, or another file that runs as soon as it is pushed, is rejected.
 - Only a plain go-ahead starts work on a stranger's issue, checked by code. `--post` puts no agent text on such an issue.
 
@@ -52,6 +56,8 @@ Fixes from the first runs with real agents and from an audit.
 - A run's folder that lost its git link is replaced. Before, the factory's git commands could reach your own checkout.
 - Output with arrows or other alphabets can be redirected to a file on Windows. It is written as UTF-8.
 - When an agent stops with an error, the message shows its reason, such as a usage limit.
+- `factory doctor` works on a repository without labels, and asks for an npm setup command only when the project needs one.
+- A run whose setup command failed can be retried. After publishing, the link is shown. The commit carries the title of the request.
 - Machine-made files (`__pycache__`, `node_modules` and similar) stay out of the change.
 - Output from before a timeout is kept, and the message shows the last of it.
 - `codex` on Windows gets a temporary folder of its own; its sandbox needed minutes for a full one.
