@@ -2,6 +2,8 @@
 
 This document is the single source of truth for the implementation status of components in this repository.
 
+> The `WS-..` evidence, `SUMMARY.md`, `IDE-SMOKE.md` and proof files named below stayed in the private copy where the kit was built. They are not in this repository, so readers cannot check them here.
+
 > Note: The executor may fill **Claimed by**. Only the verifier fills **Verified by**.
 
 | Component | State | Evidence | Claimed by | Verified by |

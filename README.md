@@ -1,31 +1,31 @@
 # MultiAgent OS
 
-**An open-source software factory that runs on your own machine.** GitHub issues go in. Draft pull requests come out: each one triaged, optionally specified, built inside a test gate it can't tamper with, and reviewed by a different AI family. **A human always merges.**
+**An open-source software factory that runs on your own machine.** GitHub issues go in. Draft pull requests come out: each one planned, built, tested by the factory itself on a fresh copy, and reviewed by a different AI. **A human always merges.**
 
 It drives the agent CLIs you already use (Claude Code, OpenAI Codex, Antigravity `agy`). There's no hosted service and no new account.
+
+**See one finished example:** [a request, the questions, the change and the review](packages/factory/docs/EXAMPLE.md).
+
+## When to use it, and when not
+
+| Asking one AI is better when | This is better when |
+|---|---|
+| You are there and want to talk it through | You want to hand over a request and come back to a draft |
+| It is a quick fix you will read line by line | You want proof that the tests ran, and a second AI's opinion, before you look |
+| The project has no tests | The project has tests that you trust |
+
+It costs more: each change takes several AI calls, and the review uses a second subscription. In our trial a small change took about 7 minutes of AI work, after a first try that ran into its 10-minute limit.
 
 ## The two parts
 
 | | `multiagent-factory` | `multiagent-kit` |
 |---|---|---|
 | Folder | [packages/factory](packages/factory) | [packages/kit](packages/kit) |
-| Job | Decides **what** to build and **when** | Builds **one** thing and proves it works |
-| Input | GitHub issues with your factory label, or a request | One goal and a repository |
-| Output | A draft PR, a record of every stage, and scores | A branch, test evidence and a review verdict |
-| Key ideas | Foreman, stage workers, routes, human gates, scorers | Isolated worktree, protected tests, retries, cross-family review |
-
-The factory's implement stage uses one of two engines, set in `factory.toml`:
-- **`engine = "kit"`** calls the kit. It's the stronger gate, and the recommended setting once the kit is installed.
-- **`engine = "builtin"`** is a lighter gate that needs nothing else. The examples ship with this setting so they work out of the box.
-
-There's no silent fallback between them: if the configured engine isn't available, the run stops with `preflight_failed`.
+| Job | Takes a request to a draft pull request | Builds one change behind its own checks |
+| State | Early. Tried with real agents on a practice project | Experimental together with the factory. Not needed |
 
 ```
-issue --> intake --> triage --> spec --(human approves)--> implement --> review --> draft PR --(human merges)
-                                                              |
-                                                       multiagent-kit run:
-                                                       worktree -> agents -> protected-test gate
-                                                       -> retries -> rival-family review
+issue --> intake --> triage --> spec --(you approve)--> build --> tests on a fresh copy --> review --> draft PR --(you merge)
 ```
 
 ## Principles
@@ -38,32 +38,54 @@ issue --> intake --> triage --> spec --(human approves)--> implement --> review 
 
 ## Quick start
 
-Requires Python 3.12+, `git`, `gh`, and at least two of `claude`, `codex` and `agy`, signed in.
+You need Python 3.12 or newer, `git`, `gh`, and **two** of `claude`, `codex` and `agy`, all signed in. One AI builds, the other reviews.
+
+**1. Install.** On Windows, in PowerShell:
+
+```powershell
+git clone https://github.com/et7admin/multiagent-os.git
+cd multiagent-os
+py -m venv .venv
+.venv\Scripts\python -m pip install .\packages\factory
+Set-Alias factory "$PWD\.venv\Scripts\factory.exe"
+```
+
+On macOS or Linux:
 
 ```bash
 git clone https://github.com/et7admin/multiagent-os.git
 cd multiagent-os
-python -m venv .venv && . .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -e packages/kit -e packages/factory
-
-cd /path/to/your-repo
-multiagent-kit install --target .                   # team agents, guard hook, team.toml
-factory init --example issue-to-pr                  # factory.toml, workers, skills, scorers
-# edit factory.toml: set [repository] github, test_cmd, and [implement] engine = "kit"
-factory doctor                                      # checks tools, sign-ins, config
-factory run --request "Fix the off-by-one in pagination" --dry-run
+python3 -m venv .venv
+.venv/bin/python -m pip install ./packages/factory
+alias factory="$PWD/.venv/bin/factory"
 ```
 
-Then label an issue with your factory label and run `factory intake` and `factory run --issue N`. Add `--publish` when you want it to push a branch and open a draft PR. See the [factory README](packages/factory/README.md) and the [kit usage guide](packages/kit/docs/USAGE.md).
+**2. Set it up in your project.** Name the two AIs you have:
+
+```
+cd path/to/your/repo
+factory init --example single-repo --builder claude --reviewer codex
+```
+
+Open `factory.toml`, set `github` and `test_cmd`, and commit the new files.
+
+**3. Check, look, run.**
+
+```
+factory doctor
+factory run --request "Fix the off-by-one in pagination" --dry-run
+factory run --request "Fix the off-by-one in pagination"
+```
+
+Nothing leaves your computer until you add `--publish`. The run stops when it needs you and prints what to type next. More in the [factory README](packages/factory/README.md).
 
 ## Status
 
-This is early, honest software.
+Early software. Two small changes have been made with real agents, both on a practice project on Windows, with `codex` building and `agy` reviewing. [What has been tried](packages/factory/README.md#what-has-been-tried) says exactly what has and has not. Start on a repository you don't mind.
 
-- **The kit** keeps a per-component [status table](packages/kit/docs/STATUS.md). Each component is `Real` (verified by an independent reviewer), `Partial` or `Planned`. The kit was rebuilt from scratch after an audit found that its first version reported success on simulated output; [the audit summary](packages/kit/docs/remediation/AUDIT-SUMMARY.md) tells that story.
-- **The factory** is v0.1. Its pipeline, gates, records and scoring are covered by tests that use fake agents. Real agent CLIs and GitHub have not yet been exercised end to end, so treat your first runs as trials, on a repository you don't mind.
+It is **not a security sandbox**: the agents, and the tests of what they wrote, run as you. Read [the security notes](packages/factory/SECURITY.md) first.
 
-Not built yet: Slack and Linear intake, webhooks and a daemon, cloud runners, automatic prompt self-improvement, and a dashboard.
+Not built: Slack and Linear intake, a service that runs all the time, cloud runners and a dashboard.
 
 ## Credits
 

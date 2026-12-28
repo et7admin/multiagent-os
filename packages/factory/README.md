@@ -9,7 +9,7 @@ issue ──> intake ──> triage ──> spec ──[human gate]──> imple
                                                      (test gate)   (other AI)  (draft)  (human merges)
 ```
 
-Status: **v0.1, early.** It is a working skeleton with an honest test suite, not a polished product. See [What is not done yet](#what-is-not-done-yet).
+Status: **v0.1, early.** Two small changes have been made with real agents, both on a practice project. See [one finished example](docs/EXAMPLE.md) and [What has been tried](#what-has-been-tried).
 
 ## Why
 
@@ -33,24 +33,42 @@ The differences: this project runs locally against agent CLIs you already pay fo
 - Python 3.12 or newer
 - `git`
 - `gh` (GitHub CLI), signed in, for issues, comments and pull requests
-- At least the agent CLIs your workers use: `claude`, `codex` and/or `agy`, each signed in
+- **Two** of the agent CLIs `claude`, `codex` and `agy`, each signed in: one builds, another one reviews. `factory init` picks `claude` to build and `codex` to review; choose others with `--builder` and `--reviewer`.
 
 The factory runs these CLIs **with your credentials and your permissions**. Read [SECURITY.md](SECURITY.md) before pointing it at a repository you care about.
 
 ## Quick start
 
-From a checkout of this repository:
+Install it in its own environment, and give the command a short name for this window.
 
-```
-python -m pip install .
+Windows (PowerShell):
+
+```powershell
+git clone https://github.com/et7admin/multiagent-os.git
+cd multiagent-os
+py -m venv .venv
+.venv\Scripts\python -m pip install .\packages\factory
+Set-Alias factory "$PWD\.venv\Scripts\factory.exe"
 ```
 
-Create a factory inside (or next to) the repository you want it to work on:
+macOS or Linux:
+
+```bash
+git clone https://github.com/et7admin/multiagent-os.git
+cd multiagent-os
+python3 -m venv .venv
+.venv/bin/python -m pip install ./packages/factory
+alias factory="$PWD/.venv/bin/factory"
+```
+
+Create a factory inside the repository you want it to work on:
 
 ```
 cd path/to/your/repo
 factory init --example issue-to-pr        # or: single-repo
 ```
+
+For example, `factory init --example issue-to-pr --builder codex --reviewer agy` needs no `claude`.
 
 Edit `factory.toml`: set `repository.github` (`owner/name`), `repository.test_cmd` and `label`. Create the label on GitHub, commit the factory files, then check the setup:
 
@@ -60,13 +78,13 @@ factory run --request "Add a --version flag" --dry-run     # prints the blueprin
 factory run --request "Add a --version flag"               # runs; stops at gates and before publishing
 ```
 
-A run that reaches a human gate exits with code 10 and waits. Answer it with:
+A run that reaches a human gate exits with code 10 and waits. It prints everything you need to decide, for example the whole description. Answer it with:
 
 ```
 factory status                            # list runs
-factory status RUN_ID                     # one run, including the question it is waiting on
+factory status RUN_ID                     # one run, with what it is waiting on
 factory resume RUN_ID --answer "Approved. Keep it opt-in."
-factory retry RUN_ID                      # if a step failed: run only that step again
+factory retry RUN_ID                      # if a step failed or was stopped: run only that step again
 ```
 
 Nothing is pushed until you pass `--publish`. With `--publish`, the factory pushes the branch `factory/<run-id>` and opens a **draft** PR carrying your label. A human reviews and merges it. A run branches from your local base branch, so publishing is refused while that branch has commits that `origin` does not: they would otherwise land in the pull request without a review.
@@ -78,18 +96,20 @@ factory intake                            # open issues with the label and no fa
 factory run --issue 42 --post --publish   # --post comments gate questions on the issue
 ```
 
+If the issue was written by someone who does not belong to the repository, the run stops before anything is built, shows you the text, and goes on only after `factory resume RUN_ID --answer "build"`. Comments by such people are left out.
+
 `factory init` writes a complete working example: `factory.toml`, `workers/` (foreman, triage, spec, implementer, reviewer), `skills/`, and two scorers. Complete copies live in [examples/](examples).
 
 ### Commands
 
 | Command | What it does |
 |---|---|
-| `factory init [--path DIR] [--example single-repo\|issue-to-pr]` | Write an example factory. Never overwrites. |
+| `factory init [--path DIR] [--example single-repo\|issue-to-pr] [--builder AI] [--reviewer AI]` | Write an example factory. Never overwrites. |
 | `factory doctor [--json] [--offline \| --live]` | Validate config and check tools, sign-in, repo state, gh repo and label. `--offline` skips every check that contacts an account. `--live` also asks each agent to repeat a code word, which uses some tokens. |
 | `factory intake [--limit N] [--json]` | List open issues with the label and no factory run. |
 | `factory run (--issue N \| --request TEXT) [--publish] [--post] [--json] [--dry-run]` | Run one work item. |
 | `factory resume RUN_ID (--answer TEXT \| --accept-recommended) [--publish] [--post] [--json]` | Continue a run waiting at a gate, or retry a failed publish. If a gate comment could not be posted, this answers the gate; the questions are in the output and in `factory status`. `--accept-recommended` takes the recommended answer to every question. |
-| `factory retry RUN_ID [--publish] [--post] [--json]` | Run the step that failed again, keeping the steps before it. |
+| `factory retry RUN_ID [--publish] [--post] [--json]` | Run the step that failed or was interrupted again, keeping the steps before it. |
 | `factory status [RUN_ID] [--json]` | List runs or show one. |
 | `factory score RUN_ID [--json]` | Run the sampled scorers against a run. |
 | `factory report [--json]` | Pass rate per scorer, statuses per stage, mean durations, tokens per agent. |
@@ -100,21 +120,48 @@ With `--json`, the last line printed to stdout by `run` and `resume` is `{"run_i
 
 Each run lives in `.factory/runs/<run-id>/` next to `factory.toml`: `state.json`, `events.jsonl`, and one folder per stage with `prompt.md`, `stdout.txt`, `stderr.txt`, `result.json` and `meta.json`. The `.factory/` folder is git-ignored by `factory init`.
 
-## Engines: `kit` or `builtin`
+## What "the tests passed" means
+
+The factory runs your `test_cmd` itself, on a **fresh copy of exactly the commit it will deliver**, in a folder where nothing the builder left behind can help. Before that, it rejects a change that:
+
+- is empty, or edits a protected file that already existed;
+- adds a skip marker (`pytest.mark.skip`, `xfail`, `# noqa`, `it.only(` and similar);
+- changes a file that decides how tests run: `conftest.py`, `pytest.ini`, `tox.ini`, jest, vitest and similar settings, the test settings in `pyproject.toml`, the scripts in `package.json`, a file named in `test_cmd`, or a module that would be loaded in place of the test tool or the standard library. If a change needs one of these, make it yourself or allow it in `repository.allow_test_setup`;
+- contains a key, a password, or a path in your home folder;
+- comes with an answer that does not say the work is finished.
+
+A pass also has to run at least as many tests as passed before the change, when the output of the test tool shows the number (pytest, unittest, jest, vitest, `node --test`).
+
+**What it does not mean.** The tests run code that an AI wrote, so this catches mistakes and shortcuts, not an attacker: a new test can still change how other tests behave while they run. It also says nothing about what your tests do not cover. Read the diff.
+
+### Settings for the test run
+
+| Key in `[repository]` | Default | What it does |
+|---|---|---|
+| `test_cmd` | required | The command that decides. Run without a shell. |
+| `setup_cmd` | none | Prepares each fresh copy first, for example `npm ci`. |
+| `test_timeout` | 600 | Seconds for each of the two. |
+| `test_env` | none | Names of environment variables the tests need although they look like secrets. |
+| `allow_test_setup` | none | Globs of files that decide how tests run and may still change. |
+
+A plain program name such as `python`, `pytest` or `npm` is taken from the repository's own `.venv` or `venv` if it has one, then from PATH. `factory doctor` looks it up the same way as a run does.
+
+## Engines: `builtin` or `kit`
 
 `[implement] engine` chooses what turns an approved work item into a tested branch.
 
-| | `builtin` | `kit` |
+| | `builtin` | `kit` (experimental) |
 |---|---|---|
-| Works today | **Yes** | **Yes**, with `multiagent-kit` installed from [`packages/kit`](../kit) |
-| What it is | A small gated loop inside this project | Calls `multiagent-kit run` |
-| Isolation | A git worktree on `factory/<run-id>` | The kit's own worktree on `team/<id>` |
-| Gate | Your `test_cmd`, run by the factory | The kit's gate and independent review |
-| Retries | Up to `max_attempts`, with the last 8 KB of failing output | The kit's own retry rules |
+| Tried with real agents | **Yes**, two changes | **No.** Only with stand-ins |
+| What it is | A loop inside this project | Calls `multiagent-kit run` from [`packages/kit`](../kit) |
+| Who can build | `claude`, `codex`, `agy` | `claude`, `agy` |
+| Who can review inside it | Nobody; the review stage does | `claude`, `codex`, `both` |
+| Branch | `factory/<run-id>` | `team/<id>` |
+| Retries | Up to `max_attempts`, with the last 8 KB of failing output | The kit's own rules |
 
-`kit` needs the `multiagent-kit` executable on your PATH. It lives next to this package in [`packages/kit`](../kit) (install it with `pip install -e packages/kit`). It is the stronger gate: protected tests, skip-marker checks and a cross-family review that the agent can't edit. Its own [status table](../kit/docs/STATUS.md) says which parts are verified and which are still `Partial`. The adapter parses the kit's documented `--json` last line (`status`, `exit_code`, `record_path`, `run_id`); `passed` and `passed_unreviewed` count as success, and every other kit status becomes `implement_failed` with the kit status recorded.
+Use `builtin`. With `kit`, the factory reads the kit's result, then repeats the tests on a fresh copy itself (when `test_cmd` is set) and shows the kit's reason when it fails.
 
-**The builtin engine is not a security sandbox.** It isolates changes in a worktree and rejects an attempt if the diff is empty, edits a protected file that already existed, adds a skip or suppression marker (`pytest.mark.skip`, `xfail`, `unittest.skip`, `# noqa`, `# type: ignore`), or leaves `test_cmd` failing. It does not stop an agent from doing anything else your user account can do.
+**Neither engine is a security sandbox.** An agent can do anything your user account can do. See [SECURITY.md](SECURITY.md).
 
 ## Statuses and exit codes
 
@@ -130,6 +177,7 @@ Each run lives in `.factory/runs/<run-id>/` next to `factory.toml`: `state.json`
 | `implement_failed` | 50 | The engine did not pass the gate. |
 | `publish_failed` | 60 | Push or PR creation failed. |
 | `loop_limit` | 70 | A stage ran too many times, or the run made too many transitions. |
+| `interrupted` | 130 | You stopped it. `factory retry` goes on from that step. |
 | `internal_error` | 99 | Unexpected exception; the traceback is in the run folder. |
 
 Command-line usage errors exit with 2 (the `argparse` default).
@@ -141,6 +189,11 @@ Command-line usage errors exit with 2 (the `argparse` default).
 - **No force pushes, no base-branch writes.** The only push is `git push -u origin refs/heads/<branch>:refs/heads/<branch>` for the factory's own branch, and the factory refuses to publish the base branch.
 - **No shell.** Every subprocess uses an argument list. On timeout the whole process tree is killed (`taskkill /T /F` on Windows, process groups on POSIX).
 - **Read-only stages.** Non-implement stages run `claude` with `--tools "Read,Glob,Grep"` and `codex` with `--sandbox read-only`. `agy` has no verified read-only switch, so its read-only behaviour rests on the prompt.
+- **Strangers cannot start a build.** An issue by someone outside the repository waits for your `build`. Their comments are never given to an agent.
+- **Tests and agents get no GitHub sign-in.** Tests also get no environment variables that look like secrets.
+- **Posted text is cleaned.** Known key formats, your `.env` secrets and your home folder are removed from pull requests and comments, and nothing in them can notify people, close issues or load images.
+- **What you see is what is pushed.** If the branch moved after the tests, publishing is refused.
+- **One command at a time.** A second command on the same run is refused.
 - **Untrusted text is fenced.** Issue text, comments and diffs go into prompts inside tagged blocks marked as data. This reduces prompt-injection risk; it does not remove it.
 - **Everything is recorded** so a human can audit what each worker saw and said.
 
@@ -164,12 +217,24 @@ From the v0.1 design, deliberately left out:
 - Automatic prompt self-improvement from scores
 - A web dashboard
 
+## What has been tried
+
+| | With real agents | With stand-ins |
+|---|---|---|
+| `builtin` engine | Two changes on a practice project, on Windows | Yes |
+| `codex` building, `agy` reviewing | Both changes | Yes |
+| `claude` in any role | No | Yes |
+| `kit` engine | No | Yes |
+| The scheduled example | No | No |
+| macOS | No | No |
+| Linux | No | The test suite, on every change |
+
+The first change went to a draft pull request; the second one stopped before that step. The checks described under [What "the tests passed" means](#what-the-tests-passed-means) are newer than both. Expect rough edges, and please report them.
+
 Also worth knowing:
 
-- The `kit` engine needs `multiagent-kit`, which lives in this repository under `packages/kit`. The two have not been run together on a real work item yet.
-- One small issue has been taken from GitHub to a draft pull request with real agents (`codex` building, `agy` reviewing, `builtin` engine, Windows). A second run went through the spec gate, a failed review and `factory retry`, without publishing. The `claude` adapter, the `kit` engine and retrying a failed implement stage have only been tested with fakes, so expect rough edges. See the notes in [docs/DESIGN.md](docs/DESIGN.md#deviations) and please report what you find.
-- The `builtin` engine commits whatever the agent leaves in the worktree, so keep generated files (caches, build output) in the repository's `.gitignore`.
 - A finished handoff cannot be resumed; request changes by starting a new run.
+- A run keeps its worktree in `.factory/runs/<run-id>/`. Remove it with `git worktree remove` when you no longer need it.
 
 ## Development
 

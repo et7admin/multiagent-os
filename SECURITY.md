@@ -16,6 +16,6 @@ MultiAgent OS starts AI coding agents (`claude`, `codex`, `agy`) and `gh` **as y
 The short version:
 
 - Neither package is a security sandbox.
-- Issue text is untrusted input.
+- Issue text is untrusted input. An issue by someone outside your repository waits for you before anything is built.
 - Nothing is pushed unless you pass `--publish`.
 - Nothing is ever merged by the software.

@@ -42,7 +42,7 @@ harness = "claude"                  # claude | codex | agy
 timeout = 1800                      # seconds per worker invocation
 
 [implement]
-engine = "kit"                      # kit (multiagent-kit run) | builtin
+engine = "builtin"                  # builtin | kit (multiagent-kit run, experimental)
 reviewer = "codex"                  # passed to the kit, or used by the builtin engine's review stage
 max_attempts = 3
 
@@ -117,13 +117,16 @@ factory run --issue 42      (or --request "text")
   - The kit's branch `team/<id>` becomes the PR branch.
 - **`engine = "builtin"`** (a lighter gate for people without the kit):
   - Create a git worktree on branch `factory/<run-id>` from `base_branch`.
-  - Run the test command once as a baseline.
+  - Run `setup_cmd` (if set) and the test command once as a baseline, and note how many tests passed.
   - Invoke the implementer worker's harness inside the worktree.
-  - Commit everything, then reject the attempt if:
+  - Commit the change without machine-made files, then reject the attempt if:
     - the diff is empty;
     - it touches a protected path that already existed;
-    - added lines contain skip markers (`pytest.mark.skip`, `xfail`, `unittest.skip`, `# noqa`, `# type: ignore`).
-  - Run `test_cmd` and require exit code 0.
+    - added lines contain skip markers (`changes.FORBIDDEN_ADDED`);
+    - it changes a file that decides how tests run (`changes.TEST_SETUP` and the rules beside it);
+    - it contains a key or a path in the home folder;
+    - the builder's answer is unreadable or does not choose the finished route.
+  - Check out the commit in a fresh worktree, run `setup_cmd` and `test_cmd` there, and require exit code 0 and no fewer passing tests than the baseline.
   - On failure, retry with the last 8 KB of output, up to `max_attempts`.
   - The README must state that the builtin engine is not a security sandbox.
 
@@ -140,7 +143,7 @@ factory run --issue 42      (or --request "text")
 - If the PR exists, update its body instead.
 - The push is the only remote write besides issue comments. It runs only if `--publish` is passed (or `publish = true` is set in config); otherwise the stage stops with `waiting_on_human`, saying the branch is ready locally.
 
-**Retry:** `factory retry <run-id>` runs the failed stage again after `worker_failed`, `worker_output_invalid` or `implement_failed`.
+**Retry:** `factory retry <run-id>` runs the failed stage again after `worker_failed`, `worker_output_invalid`, `implement_failed` or `interrupted`, or when the record still says `running` and no command holds it.
 - Finished stages are kept, and the failed visit does not count towards `max_stage_visits`.
 - The worker is told why the last try failed. The builtin engine continues in the same worktree; the kit engine starts a fresh kit run.
 - If only the routing after a human answer failed, the recorded answer is routed again. A gate nobody answered is never passed.
@@ -162,6 +165,7 @@ factory run --issue 42      (or --request "text")
 | `implement_failed` | 50 | The engine didn't pass the gate. |
 | `publish_failed` | 60 | Push or PR creation failed. |
 | `loop_limit` | 70 | Visit or transition cap hit. |
+| `interrupted` | 130 | Stopped by the user. |
 | `internal_error` | 99 | Unexpected exception (traceback recorded). |
 
 ## Harnesses
@@ -212,7 +216,10 @@ multiagent_factory/
   blueprint.py     # stage graph, reachability, route validation
   harness.py       # Harness protocol, Claude/Codex/Agy implementations, process-tree kill
   github.py        # gh wrapper: issue fetch, comment, PR create/update, label check
-  engine.py        # kit adapter + builtin gated engine
+  engine.py        # kit adapter + builtin gated engine + the shared test gate
+  changes.py       # what a change may contain
+  testrun.py       # finding the test command, its environment, fresh copies
+  outgoing.py      # cleaning text before it is posted
   runner.py        # stage loop, gates, resume, records
   records.py       # run id, state.json, events.jsonl, atomic writes
   usage.py         # models and tokens, as each CLI reports them
@@ -272,9 +279,16 @@ Where the real CLIs, or building the thing, showed that this document needed adj
 21. **Intake.** `factory intake` skips issues that already have a run record, except runs that ended `config_invalid` or `preflight_failed` (no agent work happened), so a scheduled intake does not loop on a failing issue.
 22. **Extra modules.** `statuses.py` (status table and error types), `proc.py` (process runner and tree kill) and `contract.py` (prompt assembly and result parsing) sit beside the layout above, so `harness.py`, `github.py` and `engine.py` do not import each other for basics.
 
+### After the audit of 2026-12-27
+
+23. **Pause kind `request`.** Before the first implement stage, an issue whose author GitHub does not call `OWNER`, `MEMBER` or `COLLABORATOR` pauses the run unless a person already answered a gate. The engine is not started and no foreman is asked: only an answer such as `build` goes on. `gh issue view` does not give the author's association, so a second call to the API reads it; if it cannot be read, the author counts as a stranger.
+24. **Run lock.** `.factory/runs/<id>/lock` is held with an operating-system lock while a command works on the run. The lock ends with the process, so a run that still says `running` without a lock was cut off and may be retried.
+25. **A changed read-only stage.** If a read-only worker leaves files in the run's worktree, they are put back and a warning is logged. Publishing also compares the branch with the commit that was tested.
+26. **Same test gate for both engines.** After the kit reports success, the factory applies its rules about test setup and private data, and repeats `test_cmd` on a fresh copy when it is set.
+
 ### Not verified
 
-- `codex`, `agy` and `gh` were first used for real on 2026-12-21, on one small issue. No real `claude` worker or `multiagent-kit` run has been made; their flags come from `--help` output and the kit's usage guide.
+- `codex`, `agy` and `gh` were first used for real on 2026-12-21; two small changes have been made since. No real `claude` worker or `multiagent-kit` run has been made; their flags come from `--help` output and the kit's usage guide.
 - `codex exec --output-schema` may apply stricter schema rules than documented; the stage-result schema was accepted in the first real run.
 - The first real run (2026-12-21) showed that `agy -p` ignores stdin. The adapter now uses `--input-format text`, checked against `agy` 1.6.1.
 - On Windows, `codex` resolves to a `.CMD` shim. Arguments pass through `cmd.exe`; the codex argument list contains no shell metacharacters and the prompt goes on stdin, but a path with unusual characters has not been tried.

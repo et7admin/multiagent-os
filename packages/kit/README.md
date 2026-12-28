@@ -1,34 +1,16 @@
 # MultiAgent Kit
 
-A multi-agent team kit designed to orchestrate multi-agent workflows using native agent capabilities, official tool interfaces (`agy`, `codex`), and verification gates.
+Builds one change with an AI, behind checks that a small program runs: a separate worktree, protected test files, your own test command, retries, and a review by a different AI.
 
-The repository is currently undergoing active remediation following the 2026-09-24 audit.
+**State: experimental.** You do not need it for the [factory](../factory), which has its own engine. The two have not been used together with real agents.
 
-## Current State
+| Part | State |
+|---|---|
+| Run harness, review, installer, setup check, rules, skills | Work, and were tried with real agents by the people who built them |
+| Guard hook, team agents | Partly tried: not yet in the Antigravity editor |
+| Automatic checks on GitHub | See the repository's Actions tab |
 
-The legacy Python runtime previously housed here was quarantined in `legacy/python_os/` during WS-02 because execution paths were non-functional or simulated. Under the Path A remediation plan, the following components are **claimed `Real`** by the executor (only the verifier confirms `Real` claims at checkpoints; see [docs/STATUS.md](docs/STATUS.md) for full verification status):
-
-- **Kit rules** (`Real`): [kit/rules/AGENTS.md](kit/rules/AGENTS.md) (WS-05 evidence)
-- **Skills** (`Real`): [kit/skills/](kit/skills/) (WS-05 evidence)
-- **Permission profile** (`Real`, verified at Checkpoint D): [docs/PERMISSIONS.md](docs/PERMISSIONS.md) (WS-08 summary, WS-08 verdict)
-- **Run harness and fixture CLI** (`Real`): [multiagent_kit/run.py](multiagent_kit/run.py), [multiagent_kit/fixtures.py](multiagent_kit/fixtures.py) (WS-08 summary)
-- **Codex review** (`Real`): [multiagent_kit/review.py](multiagent_kit/review.py) (WS-07 evidence, WS-08 summary)
-- **Docs checker** (`Real`): [multiagent_kit/docs_check.py](multiagent_kit/docs_check.py) (`multiagent-kit docs check`; WS-03 verdict)
-
-**Still `Partial` or `Planned`:**
-
-- **Guard hook** and **Team agents** remain `Partial`: exercised in headless `agy` sessions (WS-04 evidence, WS-08 summary), awaiting the owner's interactive Antigravity IDE smoke test (IDE-SMOKE.md).
-- **CI** remains `Partial`: all 8 local CI checks and 23 single-point mutants pass on Windows ([ci-local.ps1](scripts/ci-local.ps1), [mutation_check.py](scripts/mutation_check.py), WS-10 report), awaiting the first remote GitHub Actions matrix run on [.github/workflows/ci.yml](../../.github/workflows/kit.yml).
-- **Claude integration**, **Installer**, and **Doctor** (claimed `Real`; awaiting Checkpoint E confirmation): [multiagent_kit/claude.py](multiagent_kit/claude.py), [multiagent_kit/install.py](multiagent_kit/install.py), [multiagent_kit/doctor.py](multiagent_kit/doctor.py) (live Claude proofs)
-
-For the authoritative implementation and verification table, see [docs/STATUS.md](docs/STATUS.md).
-
-## Remediation Plan and Audit
-
-- **Plain-English Overview**: [ABOUT.md](ABOUT.md)
-- **Audit Summary**: [docs/remediation/AUDIT-SUMMARY.md](docs/remediation/AUDIT-SUMMARY.md)
-- **Remediation Roadmap**: [docs/remediation/README.md](docs/remediation/README.md)
-- **Component Status**: [docs/STATUS.md](docs/STATUS.md)
+[docs/STATUS.md](docs/STATUS.md) has the details for each part. Some of the reports it names were kept in the private copy where the kit was built and are not in this repository, so you cannot check those claims here. The plans in [docs/remediation](docs/remediation/README.md) are history, not instructions.
 
 ## Prerequisites
 
