@@ -13,6 +13,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -269,6 +270,10 @@ def agent_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
 def fresh_copy(git: Git, repo: Path, commit: str, folder: Path) -> Iterator[Path]:
     """A clean checkout of exactly ``commit``, removed afterwards."""
     _drop_copy(git, repo, folder)
+    wanted, number = folder, 1
+    while folder.exists():  # something still holds the last copy: use a new folder
+        number += 1
+        folder = wanted.with_name(f"{wanted.name}-{number}")
     folder.parent.mkdir(parents=True, exist_ok=True)
     git.out(["worktree", "add", "-q", "--detach", str(folder), commit], repo)
     try:
@@ -282,7 +287,11 @@ def _drop_copy(git: Git, repo: Path, folder: Path) -> None:
         return
     git.run(["worktree", "remove", "-f", str(folder)], repo)
     if folder.exists():  # a program still holds a file open: leave it, but forget the worktree
-        shutil.rmtree(folder, ignore_errors=True)
+        for _ in range(10):  # Windows lets go of a killed program's files a moment later
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists():
+                break
+            time.sleep(0.2)
         git.run(["worktree", "prune"], repo)
 
 

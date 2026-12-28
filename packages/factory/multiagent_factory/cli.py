@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
+import io
 import json
+import os
 import re
 import shutil
+import signal
 import sys
+import threading
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from importlib.resources.abc import Traversable
@@ -64,6 +69,34 @@ class _Out:
     @staticmethod
     def err(text: str) -> None:
         print(text, file=sys.stderr, flush=True)
+
+
+def _write_any_text() -> None:
+    """Agents use arrows and every alphabet; a redirected Windows stream only takes a few letters."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            chosen = stream.isatty() or os.environ.get("PYTHONIOENCODING")
+            stream.reconfigure(encoding=stream.encoding if chosen else "utf-8", errors="replace")
+
+
+@contextlib.contextmanager
+def _stop_politely() -> Iterator[None]:
+    """Treat a request to end (from a service, CI or a closed window) like Ctrl+C."""
+
+    def stop(number: int, frame: object) -> None:
+        raise KeyboardInterrupt
+
+    earlier = {}
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+            number = getattr(signal, name, None)
+            if number is not None:
+                earlier[number] = signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        for number, handler in earlier.items():
+            signal.signal(number, handler)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -161,10 +194,12 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None, *, deps: Deps | None = None) -> int:
     """Entry point. Returns the process exit code (see the status table in docs/DESIGN.md)."""
+    _write_any_text()
     args = _parser().parse_args(argv)
     deps = deps or Deps()
     try:
-        return _dispatch(args, deps)
+        with _stop_politely():
+            return _dispatch(args, deps)
     except KeyboardInterrupt:
         _Out.err("interrupted")
         return 130

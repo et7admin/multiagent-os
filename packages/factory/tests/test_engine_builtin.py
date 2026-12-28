@@ -237,6 +237,7 @@ def test_second_visit_continues_on_the_same_worktree(
 
 
 def test_commit_falls_back_to_a_neutral_identity_only_when_git_has_none(tmp_path: Path) -> None:
+    (tmp_path / ".git").write_text("")
     ident_error = ProcResult(128, "", "fatal: unable to auto-detect email address", 0.0)
     ok = ProcResult(0, "", "", 0.0)
     staged = ProcResult(1, "", "", 0.0)  # "git diff --cached --quiet" exits 1 when it finds any
@@ -253,6 +254,7 @@ def test_commit_falls_back_to_a_neutral_identity_only_when_git_has_none(tmp_path
 
 
 def test_commit_does_nothing_when_the_tree_is_clean(tmp_path: Path) -> None:
+    (tmp_path / ".git").write_text("")
     runner = ScriptedRunner([ProcResult(0, "", "", 0.0)] * 8)
     BuiltinEngine(Git(runner, which=lambda _: "git"), runner)._commit(tmp_path, "m", "b", "base")
     assert not [c for c in runner.calls if "commit" in c["argv"]]

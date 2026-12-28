@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Protocol
 
+from multiagent_factory.winjob import Job
+
 WAIT_STEP = 0.5
 READER_GRACE = 10.0  # seconds to wait for the last output after a process ends
 
@@ -130,7 +132,11 @@ def run_process(
     timeout: float | None = None,
     env: Mapping[str, str] | None = None,
 ) -> ProcResult:
-    """Run ``argv`` with no shell. On timeout the whole process tree is killed."""
+    """Run ``argv`` with no shell. On timeout the whole process tree is killed.
+
+    Programs that the command started and left running are ended after it, so a server that a test
+    forgot cannot hold files open or keep spending.
+    """
     if not argv:
         raise ProcessStartError("empty command")
     creationflags = 0
@@ -151,6 +157,7 @@ def run_process(
         )
     except OSError as exc:
         raise ProcessStartError(f"cannot start {argv[0]!r}: {exc}") from exc
+    job = Job(proc)
     timed_out = False
     # Threads collect output as it arrives, so a killed process still leaves what it said. A
     # program that outlives the kill can hold the pipes open: never wait for them without a limit.
@@ -166,8 +173,13 @@ def run_process(
             proc.wait(timeout=READER_GRACE)
     except BaseException:
         kill_tree(proc)
+        job.close()
         raise
     stdout, stderr = out.text(), err.text()
+    job.close()
+    if sys.platform != "win32":
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
     return ProcResult(
         exit_code=proc.returncode if proc.returncode is not None else -1,
         stdout=stdout,

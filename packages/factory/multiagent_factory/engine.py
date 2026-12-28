@@ -28,7 +28,7 @@ from multiagent_factory.changes import (
     test_setup_violations,
 )
 from multiagent_factory.config import FactoryConfig, Skill, Worker
-from multiagent_factory.harness import Harness, HarnessError, OutputInvalid
+from multiagent_factory.harness import Harness, HarnessError, OutputInvalid, last_json_object
 from multiagent_factory.outgoing import local_secrets
 from multiagent_factory.proc import ProcessStartError, ProcResult, ProcRunner, run_process
 from multiagent_factory.records import (
@@ -405,7 +405,14 @@ def test_failures(log: str, most: int = 3) -> str:
 
 
 def failure_reason(result: ProcResult, limit: int = 300) -> str:
-    """The last thing a program said, for an error message."""
+    """Why a program stopped: its own error in JSON output, or else the last thing it said."""
+    report = last_json_object(result.stdout) or {}
+    error = report.get("error")
+    for said in (report.get("result"), error, report.get("message")):
+        if isinstance(said, dict):
+            said = said.get("message")
+        if isinstance(said, str) and said.strip():
+            return " ".join(said.split())[:limit]
     said = result.stderr.strip() or result.stdout.strip()
     return " ".join(said.split())[-limit:] or "it said nothing"
 
@@ -740,6 +747,8 @@ class BuiltinEngine:
         them. Uses the repo's identity, or a neutral one if unset.
         """
         git = self._git
+        if not (wt / ".git").exists():  # git would use the repository around it: the user's own
+            raise GitError(f"{wt} is no longer a worktree")
         if git.run(["symbolic-ref", "-q", "--short", "HEAD"], wt).stdout.strip() != branch:
             git.out(["checkout", "-q", "-B", branch], wt)
         git.out(["reset", "-q", "--soft", base], wt)
@@ -776,7 +785,7 @@ class BuiltinEngine:
     def _open_worktree(self, req: EngineRequest) -> tuple[Path, str, str, bool]:
         """``(worktree, branch, base commit, untouched)``, reusing what an interrupted try left."""
         git, repo = self._git, req.config.repo_path
-        if req.previous and Path(req.previous.worktree).is_dir():
+        if req.previous and (Path(req.previous.worktree) / ".git").exists():
             return Path(req.previous.worktree), req.previous.branch, req.previous.base_commit, False
         base = git.commit_sha(repo, req.config.base_branch)
         branch = f"factory/{req.run_id}"
@@ -785,6 +794,10 @@ class BuiltinEngine:
             base = git.out(["merge-base", base, branch], repo).strip()
             if not (wt / ".git").exists():
                 git.run(["worktree", "prune"], repo)
+                number = 1
+                while wt.exists():  # the rest of a folder that something still holds
+                    number += 1
+                    wt = req.run_dir / f"worktree-{number}"
                 git.out(["worktree", "add", "-q", str(wt), branch], repo)
             return wt, branch, base, False
         git.out(["worktree", "add", "-q", "-b", branch, str(wt), base], repo)

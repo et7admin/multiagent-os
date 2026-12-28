@@ -47,6 +47,11 @@ Fixes from the first runs with real agents and from an audit.
 - Work that a builder commits itself, or puts on another branch, is taken in. A reviewer's commits are undone.
 - Names such as `task-list-...` are no longer mistaken for keys.
 - The examples protect test files wherever they are, and the draft names existing tests that were changed.
+- Whatever a command leaves running is ended after it. On Windows an agent also ends when the factory itself is killed; before, it went on working and a retry started a second one beside it.
+- A program that holds a test copy open no longer breaks every later test run.
+- A run's folder that lost its git link is replaced. Before, the factory's git commands could reach your own checkout.
+- Output with arrows or other alphabets can be redirected to a file on Windows. It is written as UTF-8.
+- When an agent stops with an error, the message shows its reason, such as a usage limit.
 - Machine-made files (`__pycache__`, `node_modules` and similar) stay out of the change.
 - Output from before a timeout is kept, and the message shows the last of it.
 - `codex` on Windows gets a temporary folder of its own; its sandbox needed minutes for a full one.
