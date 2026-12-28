@@ -317,6 +317,29 @@ def changed_tests_note(changes: Sequence[tuple[str, str]], limit: int = 5) -> st
     )
 
 
+def idle_tests_note(
+    changes: Sequence[tuple[str, str]], before: int | None, after: int | None
+) -> str:
+    """One sentence about new test files when no more tests ran than before, or ""."""
+    new = [path for status, path in changes if status == "A" and is_protected(path, TEST_FILES)]
+    if not new or before is None or after is None or after > before:
+        return ""
+    return (
+        f"Test files were added ({', '.join(new[:3])}), but no more tests passed than before. "
+        "The test command may not run them."
+    )
+
+
+def ignored_note(paths: Sequence[str]) -> str:
+    """One sentence about files the builder made that git ignores, or ""."""
+    if not paths:
+        return ""
+    return (
+        f"Git ignores these files in the builder's folder, so they are not in the change: "
+        f"{', '.join(paths[:5])}. Check that the change works without them."
+    )
+
+
 def leftover_note(paths: Sequence[str], limit: int = 5) -> str:
     """One sentence about machine-made files that were kept out of the change."""
     names = sorted({re.sub(r"(__pycache__|node_modules|\.venv|venv)/.*", r"\1/", p) for p in paths})

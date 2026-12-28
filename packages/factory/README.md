@@ -133,7 +133,7 @@ The factory runs your `test_cmd` itself, on a **fresh copy of exactly the commit
 
 Everything the builder made becomes **one commit** on the run's own branch, wherever the builder put it. Rejected attempts are not in the history that gets pushed. The reviewer gets the diff of exactly the commit that was tested, and if a reviewer changes files or commits, that is undone.
 
-Python tests import from the copy, also when the project is installed with links to your checkout (an "editable" install). In a project with npm, pnpm or yarn workspaces, set `setup_cmd`: without it Node would load the original packages, so the factory stops and says so. If a change touches an existing test whose name follows a common pattern, the draft names the file.
+Python packages of your project are imported from the copy, also when they are installed, as links or as files, and when a script starts the tests. Packages in subfolders need an `__init__.py` for that. In a project with npm, pnpm or yarn workspaces, set `setup_cmd`: without it Node would load the original packages, so the factory stops and says so. If a change touches an existing test whose name follows a common pattern, the draft names the file.
 
 A pass also has to run at least as many tests as passed before the change, when the output of the test tool shows the number (pytest, unittest, jest, vitest, `node --test`).
 

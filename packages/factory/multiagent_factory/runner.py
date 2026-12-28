@@ -666,15 +666,18 @@ class Runner:
 
     def _review_notice(self, state: RunState) -> str:
         """Tell the reviewer what the diff leaves out, with a list of every changed file."""
+        notes = "\n".join(f"- {n}" for n in state.not_verified)
+        if notes:
+            notes = f"# What the factory noticed about this change\n{notes}"
         if not state.partial_review:
-            return ""
+            return notes
         base = state.base_commit or self.config.base_branch
         try:
             files = self.git.diff_stat(self.config.repo_path, base, state.branch)
         except GitError:
             files = "(the list of files is not available)"
         return (
-            f"# The diff is not complete\nThe diff above shows you {state.partial_review}. The files "
+            f"{notes}\n\n# The diff is not complete\nThe diff above shows you {state.partial_review}. The files "
             "are in your working folder: read what is missing there before you decide, and say in "
             "your summary what you did not read. Every changed file:\n"
             + contract.untrusted("changed-files", files)
@@ -894,6 +897,8 @@ class Runner:
                 for name, value in parsed.outputs.items()
                 if value.strip()
             ]
+            if not parsed.outputs.get("findings", "").strip():
+                details.append("(The reviewer listed no separate findings.)")
             state.review_notes.append("\n\n".join([verdict + parsed.summary.strip(), *details]))
         self.store.save(state)
         if gate is not None and gate.final:

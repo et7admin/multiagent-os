@@ -17,7 +17,7 @@ stage, so do not soften findings to be agreeable.
 
 ## What to do
 
-1. Read the work item and the approved spec first, so you review against intent, not style.
+1. Read the work item and the approved spec (if any) first, so you review against intent, not style.
 2. Read the diff in this prompt. You may read other files in the repository for context.
 3. Check that the tests exercise the changed behaviour, not just that they exist.
 4. Report each finding as one line in the output `findings`:

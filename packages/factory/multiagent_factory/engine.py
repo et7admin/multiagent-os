@@ -22,6 +22,8 @@ from multiagent_factory.blueprint import Stage
 from multiagent_factory.changes import (
     added_lines,
     changed_tests_note,
+    idle_tests_note,
+    ignored_note,
     integrity_violations,
     is_leftover,
     parse_name_status,
@@ -439,10 +441,16 @@ class TestGate:
 _FAILED_TEST = re.compile(r"^\s*(?:FAILED|ERROR|FAIL:?|not ok|✖|●|\u00d7)\s+(?!tests?:?\s*$)\S.*")
 
 
+def failed_tests(log: str) -> list[str]:
+    """The lines of a log that name a failed test."""
+    lines = (line.strip()[:160] for line in log.splitlines())
+    return list(dict.fromkeys(line for line in lines if _FAILED_TEST.match(line)))
+
+
 def test_failures(log: str, most: int = 3) -> str:
     """The tests a log names as failed, or else its last line."""
     lines = [line.strip() for line in log.splitlines() if line.strip()]
-    named = list(dict.fromkeys(ln[:160] for ln in lines if _FAILED_TEST.match(ln)))
+    named = failed_tests(log)
     if named:
         more = f" and {len(named) - most} more" if len(named) > most else ""
         return "failed: " + " | ".join(named[:most]) + more
@@ -463,6 +471,11 @@ def failure_reason(result: ProcResult, limit: int = 300) -> str:
 
 
 # --------------------------------------------------------------------------- kit adapter
+
+
+def _name_of(failure: str) -> str:
+    """A failed test without its message: ``FAILED tests/test_a.py::test_b - assert ...``."""
+    return re.sub(r"\s+(?:- .*|\([\d.]+ ?m?s\))$", "", failure)
 
 
 class KitOutputError(ValueError):
@@ -782,6 +795,13 @@ class BuiltinEngine:
         self._git = git
         self._gate = TestGate(git, runner, which)
 
+    def _ignored(self, wt: Path) -> list[str]:
+        """Files that git ignores in the worktree, without the ones that tools always make."""
+        ignored = self._git.out(
+            ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], wt
+        ).split("\0")
+        return [p for p in ignored if p and not is_leftover(p + "x" if p.endswith("/") else p)]
+
     def _commit(
         self, wt: Path, message: str, branch: str, base: str
     ) -> tuple[list[str], list[str]]:
@@ -813,10 +833,7 @@ class BuiltinEngine:
             )
             if added.exit_code != 0:
                 raise GitError("git add failed", detail=added.stderr.strip())
-        ignored = git.out(
-            ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], wt
-        ).split("\0")
-        hidden = [p for p in ignored if p and not is_leftover(p + "x" if p.endswith("/") else p)]
+        hidden = self._ignored(wt)
         left_out = [p for p in new if is_leftover(p)]
         if git.run(["diff", "--cached", "--quiet"], wt).exit_code == 0:
             return left_out, hidden
@@ -917,12 +934,22 @@ class BuiltinEngine:
                     f"means a program was not found; see {first.log}",
                 )
         before = None
-        if baseline.is_file():
+        before_known = baseline.is_file()
+        if before_known:
             before = passed_tests(baseline.read_text(encoding="utf-8", errors="replace"))
+        old_log = baseline.read_text(encoding="utf-8", errors="replace") if before_known else ""
+        old_failures = {_name_of(f) for f in failed_tests(old_log)}
         feedback = req.notice
+        if old_failures:
+            feedback = (
+                f"{feedback}\n\n# The tests already failed before your change\n"
+                "The factory accepts a change only when every test passes. "
+                + contract.untrusted("baseline", test_failures(old_log, most=10))
+            ).strip()
         subject = Cleaner(cfg.repo_path)(req.item.title)[:72].strip() or "Change by the factory"
         last_detail = "gate_failed"
         summary = ""
+        ignored_before = self._ignored(wt)
         for attempt in range(1, cfg.max_attempts + 1):
             prompt = contract.build_worker_prompt(
                 worker=req.worker,
@@ -1036,13 +1063,27 @@ class BuiltinEngine:
             if gate.exit_code == 0:
                 outcome.success = True
                 outcome.detail = f"passed on attempt {attempt}"
-                if note := changed_tests_note(changed):
-                    outcome.not_verified.append(note)
+                after = passed_tests((artifacts / gate.log).read_text("utf-8", errors="replace"))
+                notes = (
+                    changed_tests_note(changed),
+                    idle_tests_note(changed, before, after),
+                    ignored_note([p for p in hidden if p not in ignored_before]),
+                )
+                outcome.not_verified += [note for note in notes if note]
                 outcome.summary = summary
                 return outcome
             last_detail = "gate_failed"
             log = (artifacts / gate.log).read_text(encoding="utf-8", errors="replace")
             outcome.detail = f"gate_failed: {gate.note}; {test_failures(log)}"
+            failures = {_name_of(f) for f in failed_tests(log)}
+            if failures and failures <= old_failures:  # more tries would only cost more
+                last_detail = (
+                    "gate_failed: these tests failed before the change too, so no change is "
+                    f"accepted until they pass; fix them first, or ask for that. {test_failures(log)}"
+                )
+                outcome.detail = last_detail
+                outcome.summary = summary
+                return outcome
             feedback = (
                 "# Previous attempt failed the test gate\n"
                 f"The factory ran `{gate.command}` on a fresh copy of the files you changed. It "

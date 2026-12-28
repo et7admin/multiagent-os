@@ -13,6 +13,7 @@ Fixes from the first runs with real agents and from an audit.
 - Text that agents wrote is cleaned before it is posted: keys, `.env` secrets, the home folder, mentions, issue references, HTML and images.
 - A change that contains a key or a path in the home folder is rejected, and a run is always pushed as one commit, so a rejected attempt is not in the history.
 - A run stops when Node would test the original packages of a workspace instead of the changed ones. Counts of passed tests cover every package, and skipped tests are shown.
+- When tests already failed before the change, a run says so and stops after one attempt. The draft says when added test files did not run, and when the builder made files that git ignores.
 - The draft shows the reviewer's findings and merge risk, not only the summary. A review that says nothing is refused.
 - Works with current versions of `claude`, which refused the answer format the factory sent, so that no run with it could start.
 - Stopping a run while git makes a folder no longer blocks the retry or leaves a half-filled folder in use.

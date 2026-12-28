@@ -93,7 +93,7 @@ routes = [{ to = "review", when = "The test gate passed." }]
 [blueprint.stages.review]
 worker = "reviewer"
 prompt = """
-Review the diff adversarially against the work item and the approved spec. Report each finding
+Review the diff adversarially against the work item and the approved spec, if any. Report each finding
 with file, line, severity, impact and a correction.
 """
 routes = [

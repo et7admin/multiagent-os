@@ -122,6 +122,47 @@ print(json.dumps(found))
 """
 
 
+#: Prints where Python finds each package that it is given.
+_WHERE_ARE = """
+import importlib.util, json, sys
+found = {}
+for name in sys.argv[1:]:
+    try:
+        spec = importlib.util.find_spec(name)
+        found[name] = list(spec.submodule_search_locations)[0]
+    except Exception:
+        pass
+print(json.dumps(found))
+"""
+_NOT_OURS = frozenset(
+    ["node_modules", "vendor", "vendored", "third_party", "site-packages", "tests", "test"]
+)
+
+
+def nested_packages(copy: Path) -> dict[str, Path]:
+    """Python packages in subfolders, such as ``packages/a/src/a``. Names used twice are left out."""
+    found: dict[str, list[Path]] = {}
+    for folder, below, files in os.walk(copy):
+        here = Path(folder)
+        if here != copy and "__init__.py" in files:
+            below.clear()
+            if here.parent not in (copy, copy / "src"):  # those are always on PYTHONPATH
+                found.setdefault(here.name, []).append(here)
+            continue
+        below[:] = [b for b in below if b not in _NOT_OURS and not b.startswith((".", "venv"))]
+    return {
+        name: places[0]
+        for name, places in found.items()
+        if len(places) == 1 and name not in sys.stdlib_module_names
+    }
+
+
+def _python_behind(repo: Path) -> list[str] | None:
+    """The Python that a script such as ``./test.sh`` or ``make test`` most likely starts."""
+    found = _project_program(repo, "python") or shutil.which("python") or shutil.which("python3")
+    return [found] if found else None
+
+
 def _python_of(argv: Sequence[str]) -> list[str] | None:
     """The Python that a command is, or that it was installed for (``pytest`` beside it)."""
     program = Path(argv[0])
@@ -187,9 +228,12 @@ def use_the_copy(command: Command, *, repo: Path, cwd: Path, runner: ProcRunner)
     A project with its packages in subfolders is often installed with links to the original
     checkout. Without this, its tests would run on the old code and pass.
     """
-    python = _python_of(command.argv)
     repo, cwd = repo.absolute(), cwd.absolute()
-    if python is None or repo == cwd:
+    if repo == cwd:
+        return command
+    ours = nested_packages(cwd)
+    python = _python_of(command.argv) or (_python_behind(repo) if ours else None)
+    if python is None:
         return command
     try:
         result = runner([*python, "-c", _IMPORT_FOLDERS], cwd=cwd, timeout=60, env=clean_env())
@@ -203,6 +247,19 @@ def use_the_copy(command: Command, *, repo: Path, cwd: Path, runner: ProcRunner)
             moved.append(str(inside))
     env = dict(command.env)
     env["PYTHONPATH"] = os.pathsep.join([*moved, env.get("PYTHONPATH", "")]).strip(os.pathsep)
+    if ours:  # packages that were installed as ordinary files, not as links
+        try:
+            asked = [*python, "-c", _WHERE_ARE, *ours]
+            result = runner(asked, cwd=cwd, timeout=60, env=clean_env(extra=env))
+            places = json.loads(result.stdout.strip().splitlines()[-1])
+        except (ProcessStartError, ValueError, IndexError):
+            places = {}
+        installed = [
+            str(ours[name].parent)
+            for name, place in (places.items() if isinstance(places, dict) else ())
+            if name in ours and not Path(str(place)).is_relative_to(cwd)
+        ]
+        env["PYTHONPATH"] = os.pathsep.join([*dict.fromkeys(installed), env["PYTHONPATH"]])
     return Command(command.argv, env, command.from_project)
 
 
