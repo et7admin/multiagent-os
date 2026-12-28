@@ -24,6 +24,8 @@ Builds one change with an AI, behind checks that a small program runs: a separat
 Install the CLI in a virtual environment, install the kit into a target repository, and check prerequisites with `doctor`:
 
 ```powershell
+git clone https://github.com/et7admin/multiagent-os.git
+cd multiagent-os\packages\kit
 python -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
 $env:PATH = "$PWD\.venv\Scripts;$env:PATH"

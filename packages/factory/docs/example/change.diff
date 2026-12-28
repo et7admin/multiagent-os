@@ -1,0 +1,146 @@
+diff --git a/pager/__init__.py b/pager/__init__.py
+index 602e2d7..2ed67c4 100644
+--- a/pager/__init__.py
++++ b/pager/__init__.py
+@@ -1,6 +1,8 @@
+ """Tiny pagination helpers."""
+ 
++from itertools import chain
+ from math import floor
++from typing import Literal, TypedDict
+ 
+ 
+ def page_count(total: int, per_page: int) -> int:
+@@ -16,3 +18,48 @@ def page_items(items: list, page: int, per_page: int) -> list:
+         raise ValueError("page must be at least 1")
+     start = (page - 1) * per_page
+     return items[start : start + per_page]
++
++
++class PageLink(TypedDict):
++    """A row entry with a 1-based page number, or None for a gap."""
++
++    kind: Literal["page", "current", "gap"]
++    page: int | None
++
++
++def page_links(
++    total_pages: int, current_page: int, neighbours: int = 2
++) -> list[PageLink]:
++    """Return the endpoints and nearby pages, with gaps for longer omissions.
++
++    An empty collection of pages returns an empty row. Negative counts or a
++    current page outside a nonempty collection raise ValueError.
++    """
++    if total_pages < 0:
++        raise ValueError("total_pages must be nonnegative")
++    if neighbours < 0:
++        raise ValueError("neighbours must be nonnegative")
++    if total_pages == 0:
++        return []
++    if not 1 <= current_page <= total_pages:
++        raise ValueError("current_page must be between 1 and total_pages")
++
++    nearby = range(
++        max(2, current_page - neighbours),
++        min(total_pages, current_page + neighbours + 1),
++    )
++    row: list[PageLink] = []
++    previous = 0
++    for page in chain((1,), nearby, (total_pages,)):
++        if page == previous:
++            continue
++        distance = page - previous
++        if distance == 2:
++            row.append({"kind": "page", "page": previous + 1})
++        elif distance > 2:
++            row.append({"kind": "gap", "page": None})
++        row.append(
++            {"kind": "current" if page == current_page else "page", "page": page}
++        )
++        previous = page
++    return row
+diff --git a/tests/test_page_links.py b/tests/test_page_links.py
+new file mode 100644
+index 0000000..9b364fc
+--- /dev/null
++++ b/tests/test_page_links.py
+@@ -0,0 +1,78 @@
++import unittest
++
++from pager import page_links
++
++
++class PageLinksTests(unittest.TestCase):
++    def test_default_row_can_be_rendered_for_web_and_text(self):
++        row = page_links(20, 6)
++        links = [
++            f'<a href="?page={entry["page"]}">{entry["page"]}</a>'
++            for entry in row
++            if entry["kind"] == "page"
++        ]
++        self.assertEqual(
++            links,
++            [f'<a href="?page={page}">{page}</a>' for page in (1, 4, 5, 7, 8, 20)],
++        )
++        text = []
++        for entry in row:
++            if entry["kind"] == "gap":
++                self.assertIsNone(entry["page"])
++                text.append("...")
++            elif entry["kind"] == "current":
++                text.append(f"[{entry['page']}]")
++            else:
++                text.append(str(entry["page"]))
++        self.assertEqual(" ".join(text), "1 ... 4 5 [6] 7 8 ... 20")
++
++    def test_single_page(self):
++        self.assertEqual(page_links(1, 1), [{"kind": "current", "page": 1}])
++
++    def test_single_page_gaps_are_filled_on_both_sides(self):
++        row = page_links(9, 5)
++        self.assertEqual([entry["page"] for entry in row], list(range(1, 10)))
++
++    def test_current_page_at_either_endpoint(self):
++        first = page_links(20, 1)
++        last = page_links(20, 20)
++        self.assertEqual([entry["page"] for entry in first], [1, 2, 3, None, 20])
++        self.assertEqual(first[0], {"kind": "current", "page": 1})
++        self.assertEqual([entry["page"] for entry in last], [1, None, 18, 19, 20])
++        self.assertEqual(last[-1], {"kind": "current", "page": 20})
++
++    def test_neighbour_override(self):
++        self.assertEqual(
++            page_links(20, 6, neighbours=0),
++            [
++                {"kind": "page", "page": 1},
++                {"kind": "gap", "page": None},
++                {"kind": "current", "page": 6},
++                {"kind": "gap", "page": None},
++                {"kind": "page", "page": 20},
++            ],
++        )
++        row = page_links(5, 3, neighbours=10**30)
++        self.assertEqual([entry["page"] for entry in row], [1, 2, 3, 4, 5])
++
++    def test_very_large_total_stays_compact(self):
++        middle = 10**30
++        total = middle * 2
++        row = page_links(total, middle, neighbours=1)
++        self.assertEqual(
++            [entry["page"] for entry in row],
++            [1, None, middle - 1, middle, middle + 1, None, total],
++        )
++        self.assertEqual(row[3], {"kind": "current", "page": middle})
++
++    def test_empty_row_for_any_current_page(self):
++        for current in (-10, 0, 1, 10):
++            with self.subTest(current=current):
++                self.assertEqual(page_links(0, current), [])
++
++    def test_invalid_counts_and_current_pages(self):
++        invalid_inputs = [(-1, 1, 2), (0, 1, -1), (5, 0, 2), (5, 6, 2)]
++        for total, current, neighbours in invalid_inputs:
++            with self.subTest(total=total, current=current, neighbours=neighbours):
++                with self.assertRaises(ValueError):
++                    page_links(total, current, neighbours)

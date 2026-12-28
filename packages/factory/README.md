@@ -124,11 +124,16 @@ Each run lives in `.factory/runs/<run-id>/` next to `factory.toml`: `state.json`
 
 The factory runs your `test_cmd` itself, on a **fresh copy of exactly the commit it will deliver**, in a folder where nothing the builder left behind can help. Before that, it rejects a change that:
 
-- is empty, or edits a protected file that already existed;
+- is empty, or edits a protected file that already existed. In the examples that means every test file with a common name;
 - adds a skip marker (`pytest.mark.skip`, `xfail`, `# noqa`, `it.only(` and similar);
 - changes a file that decides how tests run: `conftest.py`, `pytest.ini`, `tox.ini`, jest, vitest and similar settings, the test settings in `pyproject.toml`, the scripts in `package.json`, a file named in `test_cmd`, or a module that would be loaded in place of the test tool or the standard library. If a change needs one of these, make it yourself or allow it in `repository.allow_test_setup`;
-- contains a key, a password, or a path in your home folder;
+- contains a key, a password, or a path in your home folder (`repository.allow_private_data` lists files where such text is harmless);
+- adds or changes a file that GitHub or another service would run as soon as it is pushed, such as a workflow. Nobody has read it at that point;
 - comes with an answer that does not say the work is finished.
+
+Everything the builder made becomes **one commit** on the run's own branch, wherever the builder put it. Rejected attempts are not in the history that gets pushed. The reviewer gets the diff of exactly the commit that was tested, and if a reviewer changes files or commits, that is undone.
+
+Python tests import from the copy, also when the project is installed with links to your checkout (an "editable" install). If a change does touch an existing test, the draft names the file.
 
 A pass also has to run at least as many tests as passed before the change, when the output of the test tool shows the number (pytest, unittest, jest, vitest, `node --test`).
 
@@ -142,7 +147,8 @@ A pass also has to run at least as many tests as passed before the change, when 
 | `setup_cmd` | none | Prepares each fresh copy first, for example `npm ci`. |
 | `test_timeout` | 600 | Seconds for each of the two. |
 | `test_env` | none | Names of environment variables the tests need although they look like secrets. |
-| `allow_test_setup` | none | Globs of files that decide how tests run and may still change. |
+| `allow_test_setup` | none | Globs of files that decide how tests run, or run when pushed, and may still change. |
+| `allow_private_data` | none | Globs of files that may hold text that looks like a key, for example made-up keys in tests. |
 
 A plain program name such as `python`, `pytest` or `npm` is taken from the repository's own `.venv` or `venv` if it has one, then from PATH. `factory doctor` looks it up the same way as a run does.
 
@@ -189,10 +195,10 @@ Command-line usage errors exit with 2 (the `argparse` default).
 - **No force pushes, no base-branch writes.** The only push is `git push -u origin refs/heads/<branch>:refs/heads/<branch>` for the factory's own branch, and the factory refuses to publish the base branch.
 - **No shell.** Every subprocess uses an argument list. On timeout the whole process tree is killed (`taskkill /T /F` on Windows, process groups on POSIX).
 - **Read-only stages.** Non-implement stages run `claude` with `--tools "Read,Glob,Grep"` and `codex` with `--sandbox read-only`. `agy` has no verified read-only switch, so its read-only behaviour rests on the prompt.
-- **Strangers cannot start a build.** An issue by someone outside the repository waits for your `build`. Their comments are never given to an agent.
-- **Tests and agents get no GitHub sign-in.** Tests also get no environment variables that look like secrets.
-- **Posted text is cleaned.** Known key formats, your `.env` secrets and your home folder are removed from pull requests and comments, and nothing in them can notify people, close issues or load images.
-- **What you see is what is pushed.** If the branch moved after the tests, publishing is refused.
+- **Strangers cannot start a build.** An issue by someone outside the repository waits for your `build` (or a plain `approved` to its description). The factory checks that word itself; no AI decides what you meant. Their comments are never given to an agent, and `--post` puts no agent text on their issue.
+- **The easy ways to your GitHub sign-in are closed** for tests and agents: `gh`, its tokens, and git's saved logins. SSH keys, and anything else your account can read, are not. Tests also get no environment variables that look like secrets.
+- **Posted text is cleaned.** Known key formats, secrets in your `.env` files and your home folder are removed from pull requests and comments, and nothing in them can notify people, close issues or load images.
+- **What you see is what is pushed.** One commit: the one that was tested and reviewed. If the branch moved since, publishing is refused.
 - **One command at a time.** A second command on the same run is refused.
 - **Untrusted text is fenced.** Issue text, comments and diffs go into prompts inside tagged blocks marked as data. This reduces prompt-injection risk; it does not remove it.
 - **Everything is recorded** so a human can audit what each worker saw and said.

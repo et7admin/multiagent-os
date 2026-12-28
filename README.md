@@ -73,6 +73,8 @@ Open `factory.toml` and set `github` and `test_cmd`. Commit the new files and `.
 gh label create factory:single-repo
 ```
 
+`single-repo` is the short version: it builds straight from your request, without writing a description for you to approve. For the full line above, use `--example issue-to-pr` (its label is `factory:issue-to-pr`).
+
 **3. Check, look, run.**
 
 ```
@@ -81,7 +83,7 @@ factory run --request "Fix the off-by-one in pagination" --dry-run
 factory run --request "Fix the off-by-one in pagination"
 ```
 
-Nothing leaves your computer until you add `--publish`. The run stops when it needs you and prints what to type next, including the command that shows you the change. The short name `factory` lasts until you close the window; repeat its line to get it back. More in the [factory README](packages/factory/README.md).
+**What leaves your computer:** the two AIs you chose get your request, and they read your code through their own services, as they always do. Nothing goes to GitHub until you add `--publish`, except comments on an issue if you add `--post`. The run stops when it needs you and prints what to type next, including the command that shows you the change. The short name `factory` lasts until you close the window; repeat its line to get it back. More in the [factory README](packages/factory/README.md).
 
 ## Status
 

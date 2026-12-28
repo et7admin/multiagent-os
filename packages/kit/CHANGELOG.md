@@ -100,29 +100,29 @@ Audit 2026-09-24: several features listed below were simulated or not wired; see
 
 #### Added
 - **Conductor Kernel & Supervisor Engine**:
-  - Hierarchical task decomposition and worker assignment ([`src/orchestrator/supervisor.py`](src/orchestrator/supervisor.py)).
-  - Contract-first inter-agent message validation using Pydantic v2 schemas ([`src/schemas/agent_protocol.py`](src/schemas/agent_protocol.py)).
+  - Hierarchical task decomposition and worker assignment (`src/orchestrator/supervisor.py`).
+  - Contract-first inter-agent message validation using Pydantic v2 schemas (`src/schemas/agent_protocol.py`).
 - **Parallel DAG Runner & Concurrency Lanes**:
-  - Kahn's algorithm topological wave resolution ([`tools/antigravity/dag_runner.py`](tools/antigravity/dag_runner.py)).
+  - Kahn's algorithm topological wave resolution (`tools/antigravity/dag_runner.py`).
   - Single-writer lane collision partitioning (`.agents/LANES.md`).
   - Compaction-resilient disk ledger for fault-tolerant workflow resume.
 - **Cryptographic Context Fabric**:
-  - HMAC-SHA256 sealed execution envelopes and tamper verification ([`src/schemas/context_fabric.py`](src/schemas/context_fabric.py)).
+  - HMAC-SHA256 sealed execution envelopes and tamper verification (`src/schemas/context_fabric.py`).
   - Fact Proposal lifecycle (`proposed` $\to$ `validated` $\to$ `rejected`).
 - **Safety, Governance & Financial Guardrails**:
-  - Multi-tier command and path boundary protection ([`hooks/guard.py`](hooks/guard.py)).
-  - Fine-grained token cost accounting with USD pricing tables ([`src/orchestrator/cost_ledger.py`](src/orchestrator/cost_ledger.py)).
-  - Asynchronous Human-In-The-Loop (HITL) checkpoints with timeout boundaries ([`src/orchestrator/hitl_checkpoint.py`](src/orchestrator/hitl_checkpoint.py)).
+  - Multi-tier command and path boundary protection (`hooks/guard.py`).
+  - Fine-grained token cost accounting with USD pricing tables (`src/orchestrator/cost_ledger.py`).
+  - Asynchronous Human-In-The-Loop (HITL) checkpoints with timeout boundaries (`src/orchestrator/hitl_checkpoint.py`).
   - Loop guard circuit breakers with repeated action thresholds.
 - **Prompt Caching & LLM Optimizers**:
-  - 3-tier prefix cache alignment for Google Gemini and OpenAI model families ([`src/orchestrator/stream_cache.py`](src/orchestrator/stream_cache.py)).
+  - 3-tier prefix cache alignment for Google Gemini and OpenAI model families (`src/orchestrator/stream_cache.py`).
   - Token-by-token streaming JSON extractor and chunk buffer.
-  - Quantitative prompt evaluation test suite with similarity scoring ([`src/orchestrator/prompt_eval.py`](src/orchestrator/prompt_eval.py)).
+  - Quantitative prompt evaluation test suite with similarity scoring (`src/orchestrator/prompt_eval.py`).
 - **Developer Tools & Knowledge Management**:
-  - AST Kahn-wave dependency graph analyzer ([`tools/antigravity/code_analyzer.py`](tools/antigravity/code_analyzer.py)).
-  - AgentSkills standard catalog manager with progressive disclosure XML ([`tools/antigravity/skill_manager.py`](tools/antigravity/skill_manager.py)).
-  - Hierarchical documentation shelf engine with directory import/export ([`tools/antigravity/doc_shelf.py`](tools/antigravity/doc_shelf.py)).
-  - Ground-truth documentation link and metrics verification guard ([`tools/antigravity/verify_docs.py`](tools/antigravity/verify_docs.py)).
+  - AST Kahn-wave dependency graph analyzer (`tools/antigravity/code_analyzer.py`).
+  - AgentSkills standard catalog manager with progressive disclosure XML (`tools/antigravity/skill_manager.py`).
+  - Hierarchical documentation shelf engine with directory import/export (`tools/antigravity/doc_shelf.py`).
+  - Ground-truth documentation link and metrics verification guard (`tools/antigravity/verify_docs.py`).
 - **Testing & Quality Assurance**:
   - 106 automated tests passing in under 1 second across unit, integration, and guard modules.
 <!-- /docs-check -->

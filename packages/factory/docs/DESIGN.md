@@ -281,9 +281,9 @@ Where the real CLIs, or building the thing, showed that this document needed adj
 
 ### After the audit of 2026-12-27
 
-23. **Pause kind `request`.** Before the first implement stage, an issue whose author GitHub does not call `OWNER`, `MEMBER` or `COLLABORATOR` pauses the run unless a person already answered a gate. The engine is not started and no foreman is asked: only an answer such as `build` goes on. `gh issue view` does not give the author's association, so a second call to the API reads it; if it cannot be read, the author counts as a stranger.
+23. **Pause kind `request`.** Before the first implement stage, an issue whose author GitHub does not call `OWNER`, `MEMBER` or `COLLABORATOR` pauses the run unless the newest answer is a plain go-ahead (`build`, `approved` and similar). Code compares the word; no foreman is asked, because a foreman has read the stranger's text. `gh issue view` does not give the author's association, so a second call to the API reads it; if it cannot be read, the author counts as a stranger.
 24. **Run lock.** `.factory/runs/<id>/lock` is held with an operating-system lock while a command works on the run. The lock ends with the process, so a run that still says `running` without a lock was cut off and may be retried.
-25. **A changed read-only stage.** If a read-only worker leaves files in the run's worktree, they are put back and a warning is logged. Publishing also compares the branch with the commit that was tested.
+25. **A changed read-only stage.** If a read-only worker leaves files or commits in the run's worktree, they are put back and a warning is logged. Publishing also compares the branch with the commit that was tested.
 26. **Same test gate for both engines.** After the kit reports success, the factory applies its rules about test setup and private data, and repeats `test_cmd` on a fresh copy when it is set.
 
 ### Not verified
@@ -293,3 +293,5 @@ Where the real CLIs, or building the thing, showed that this document needed adj
 - The first real run (2026-12-21) showed that `agy -p` ignores stdin. The adapter now uses `--input-format text`, checked against `agy` 1.6.1.
 - On Windows, `codex` resolves to a `.CMD` shim. Arguments pass through `cmd.exe`; the codex argument list contains no shell metacharacters and the prompt goes on stdin, but a path with unusual characters has not been tried.
 - The suite was run on Python 3.14 on Windows. 3.12, 3.13 and Linux are exercised by CI, not locally.
+27. **One commit.** The builtin engine resets softly to the base commit and commits once, after every attempt. That removes rejected attempts from what is pushed and takes in commits the agent made itself, on whatever branch. The rules about keys also read every commit in the range, for the kit's branches.
+28. **Imports from the copy.** `PYTHONPATH` always names the copy. For Python test commands the factory also asks that Python which folders it imports from (including the hooks of editable installs) and points each one inside the checkout to the same folder in the copy.

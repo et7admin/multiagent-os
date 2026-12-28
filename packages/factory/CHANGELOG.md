@@ -9,13 +9,15 @@ Fixes from the first runs with real agents and from an audit.
 ### Security
 
 - An issue by someone outside the repository now waits for a person before anything is built, and comments by such people are no longer given to agents.
-- Tests run without a GitHub sign-in and without environment variables that look like secrets. Agents run without the GitHub sign-in.
+- Tests and agents run without `gh`'s sign-in, GitHub tokens and git's saved logins. Tests also run without environment variables that look like secrets. SSH keys and files are not hidden.
 - Text that agents wrote is cleaned before it is posted: keys, `.env` secrets, the home folder, mentions, issue references, HTML and images.
-- A change that contains a key or a path in the home folder is rejected.
+- A change that contains a key or a path in the home folder is rejected, and a run is always pushed as one commit, so a rejected attempt is not in the history.
+- A change to a workflow, or another file that runs as soon as it is pushed, is rejected.
+- Only a plain go-ahead starts work on a stranger's issue, checked by code. `--post` puts no agent text on such an issue.
 
 ### Added
 
-- `repository.setup_cmd`, `test_timeout`, `test_env` and `allow_test_setup`.
+- `repository.setup_cmd`, `test_timeout`, `test_env`, `allow_test_setup` and `allow_private_data`.
 - `factory init --builder` and `--reviewer` choose which AIs build and review.
 - A run you stop ends as `interrupted` (exit 130). `factory retry` goes on from there, also when the computer went down in the middle.
 - Only one command at a time can work on a run.
@@ -41,6 +43,10 @@ Fixes from the first runs with real agents and from an audit.
 ### Fixed
 
 - `npm` and other `.cmd` programs start on Windows. The setup check and the run find the test command the same way, in the project's own `.venv` first.
+- Python tests import from the fresh copy when the project is installed with links to the checkout. Before, they could pass on the old code.
+- Work that a builder commits itself, or puts on another branch, is taken in. A reviewer's commits are undone.
+- Names such as `task-list-...` are no longer mistaken for keys.
+- The examples protect test files wherever they are, and the draft names existing tests that were changed.
 - Machine-made files (`__pycache__`, `node_modules` and similar) stay out of the change.
 - Output from before a timeout is kept, and the message shows the last of it.
 - `codex` on Windows gets a temporary folder of its own; its sandbox needed minutes for a full one.

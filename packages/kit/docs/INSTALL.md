@@ -16,9 +16,9 @@ Ensure the following tools are installed and available:
 
 ## 2. Install the CLI Package
 
-From a clone of this repository:
-
 ```powershell
+git clone https://github.com/et7admin/multiagent-os.git
+cd multiagent-os\packages\kit
 python -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
 $env:PATH = "$PWD\.venv\Scripts;$env:PATH"

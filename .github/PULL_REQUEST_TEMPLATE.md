@@ -12,7 +12,7 @@ Declare the state of every component touched by this pull request:
 
 ## Verification Checklist
 
-Per our working agreement in [AGENTS.md](../AGENTS.md), every pull request requires fresh execution evidence.
+Every pull request requires fresh execution evidence.
 
 - [ ] Automated tests pass (`.venv\Scripts\python -m pytest -q`)
 - [ ] Linter checks pass clean (`.venv\Scripts\ruff check .`)
