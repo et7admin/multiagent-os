@@ -168,7 +168,8 @@ def test_red_tests_exhaust_attempts_and_feedback_is_the_last_8kb(
     factory_dir: Path, repo: Path, tmp_path: Path
 ) -> None:
     noisy = nl(
-        "import sys",
+        "import pathlib, sys",
+        "sys.exit(0) if not pathlib.Path('feature.txt').exists() else None",
         "print('EARLY-MARKER')",
         "print('x' * 20000)",
         "print('LATE-MARKER')",

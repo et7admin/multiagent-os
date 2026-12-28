@@ -10,9 +10,8 @@ import json
 import os
 import re
 import shutil
-import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -30,6 +29,7 @@ from multiagent_factory.changes import (
     private_data,
     read_new_files,
     test_setup_violations,
+    undeclared_note,
 )
 from multiagent_factory.config import FactoryConfig, Skill, Worker
 from multiagent_factory.harness import Harness, HarnessError, OutputInvalid, last_json_object
@@ -78,7 +78,7 @@ class GitError(Exception):
 
 
 _REMOTE = ("fetch", "push")
-NO_HOOKS = str(Path(tempfile.gettempdir()) / "multiagent-factory-no-hooks")  # never made
+NO_HOOKS = os.devnull  # nobody can put a hook in there
 
 
 def _git_folder(worktree: Path) -> Path | None:
@@ -215,6 +215,10 @@ def _identity_missing(text: str) -> bool:
     )
 
 
+#: Also shows files that .gitattributes keeps out of a diff.
+_EVERY_LINE = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text")
+
+
 def change_problems(
     git: Git, path: Path, base: str, head: str, config: FactoryConfig, *, setup_only: bool = False
 ) -> tuple[list[tuple[str, str]], list[str]]:
@@ -226,17 +230,13 @@ def change_problems(
     changes = parse_name_status(
         git.out(["diff", "--name-status", "--no-renames", "-z", *span], path)
     )
-    added = (
-        added_lines(git.out(["diff", "-U0", "--no-color", "--no-ext-diff", *span], path))
-        if changes
-        else []
-    )
+    added = added_lines(git.out(["diff", *_EVERY_LINE, *span], path)) if changes else []
 
     commits = git.out(["rev-list", "--count", f"{base}..{head}"], path).strip()
     if commits not in ("0", "1"):  # a key removed later is still in the history that gets pushed
         added += added_lines(
             git.out(
-                ["log", "-p", "-U0", "--no-color", "--no-ext-diff", "--format=", f"{base}..{head}"],
+                ["log", "-p", *_EVERY_LINE, "--format=", f"{base}..{head}"],
                 path,
             )
         )
@@ -471,6 +471,16 @@ def failure_reason(result: ProcResult, limit: int = 300) -> str:
 
 
 # --------------------------------------------------------------------------- kit adapter
+
+
+_NOT_THE_BUILDERS = "made-by-setup.json"
+
+
+def _read_made(path: Path) -> dict[str, list[int]]:
+    try:
+        return dict(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {}
 
 
 def _name_of(failure: str) -> str:
@@ -795,6 +805,21 @@ class BuiltinEngine:
         self._git = git
         self._gate = TestGate(git, runner, which)
 
+    def _added(self, wt: Path, base: str, head: str) -> list[tuple[str, str]]:
+        return added_lines(self._git.out(["diff", *_EVERY_LINE, base, head], wt))
+
+    def _untracked(self, wt: Path) -> dict[str, list[int]]:
+        """New files that git would take in, each with its size and time of change."""
+        found: dict[str, list[int]] = {}
+        listed = self._git.out(["ls-files", "--others", "--exclude-standard", "-z"], wt)
+        for path in filter(None, listed.split("\0")):
+            try:
+                info = (wt / path).lstat()
+                found[path] = [info.st_size, info.st_mtime_ns]
+            except OSError:
+                found[path] = []
+        return found
+
     def _ignored(self, wt: Path) -> list[str]:
         """Files that git ignores in the worktree, without the ones that tools always make."""
         ignored = self._git.out(
@@ -803,7 +828,12 @@ class BuiltinEngine:
         return [p for p in ignored if p and not is_leftover(p + "x" if p.endswith("/") else p)]
 
     def _commit(
-        self, wt: Path, message: str, branch: str, base: str
+        self,
+        wt: Path,
+        message: str,
+        branch: str,
+        base: str,
+        made_earlier: Mapping[str, list[int]] | None = None,
     ) -> tuple[list[str], list[str]]:
         """Make the change one commit on ``branch``. Returns (left out, ignored by git).
 
@@ -822,9 +852,9 @@ class BuiltinEngine:
         if made:
             git.out(["--literal-pathspecs", "rm", "-q", "--cached", "--", *made], wt)
         git.out(["add", "-u"], wt)
-        listed = git.out(["ls-files", "--others", "--exclude-standard", "-z"], wt).split("\0")
-        new = [p for p in listed if p]
-        wanted = [p for p in new if not is_leftover(p)]
+        new = self._untracked(wt)
+        ours = made_earlier or {}  # by setup_cmd or the first tests, and not touched since
+        wanted = [p for p in new if not is_leftover(p) and ours.get(p) != new[p]]
         if wanted:
             added = git.run(
                 ["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
@@ -912,6 +942,7 @@ class BuiltinEngine:
         visit = req.seq
         baseline = artifacts / "baseline.txt"
         if req.previous is None or not baseline.is_file():
+            earlier = self._untracked(wt)
             ready = self._gate.setup(wt, cfg, artifacts / f"{visit:02d}-setup.txt")
             if ready is not None:
                 checks.append(ready)
@@ -933,6 +964,10 @@ class BuiltinEngine:
                     f"repository.test_cmd exited {first.exit_code} on the untouched code, which "
                     f"means a program was not found; see {first.log}",
                 )
+            if untouched:  # such as a lock file that an install rewrote
+                git.run(["checkout", "-q", "--", "."], wt)
+            made = {k: v for k, v in self._untracked(wt).items() if earlier.get(k) != v}
+            (artifacts / _NOT_THE_BUILDERS).write_text(json.dumps(made), encoding="utf-8")
         before = None
         before_known = baseline.is_file()
         if before_known:
@@ -940,7 +975,10 @@ class BuiltinEngine:
         old_log = baseline.read_text(encoding="utf-8", errors="replace") if before_known else ""
         old_failures = {_name_of(f) for f in failed_tests(old_log)}
         feedback = req.notice
-        if old_failures:
+        red = bool(old_failures) or any(
+            c.name == "baseline tests" and c.exit_code != 0 for c in checks
+        )
+        if red:
             feedback = (
                 f"{feedback}\n\n# The tests already failed before your change\n"
                 "The factory accepts a change only when every test passes. "
@@ -1017,6 +1055,7 @@ class BuiltinEngine:
                     f"{subject}\n\nMade by multiagent-factory in run {req.run_id}.",
                     outcome.branch,
                     base_commit,
+                    _read_made(artifacts / _NOT_THE_BUILDERS),
                 )
                 head = git.commit_sha(wt, "HEAD")
                 changed, violations = change_problems(git, wt, base_commit, head, cfg)
@@ -1067,6 +1106,7 @@ class BuiltinEngine:
                 notes = (
                     changed_tests_note(changed),
                     idle_tests_note(changed, before, after),
+                    undeclared_note(self._added(wt, base_commit, head), wt, cfg.repo_path),
                     ignored_note([p for p in hidden if p not in ignored_before]),
                 )
                 outcome.not_verified += [note for note in notes if note]
@@ -1076,10 +1116,12 @@ class BuiltinEngine:
             log = (artifacts / gate.log).read_text(encoding="utf-8", errors="replace")
             outcome.detail = f"gate_failed: {gate.note}; {test_failures(log)}"
             failures = {_name_of(f) for f in failed_tests(log)}
-            if failures and failures <= old_failures:  # more tries would only cost more
+            if (
+                red and failures <= old_failures and bool(failures) == bool(old_failures)
+            ):  # more tries would only cost more
                 last_detail = (
-                    "gate_failed: these tests failed before the change too, so no change is "
-                    f"accepted until they pass; fix them first, or ask for that. {test_failures(log)}"
+                    "gate_failed: the tests failed before the change too, so no change is "
+                    f"accepted until they pass; fix that first, or ask for it in a request. {test_failures(log)}"
                 )
                 outcome.detail = last_detail
                 outcome.summary = summary

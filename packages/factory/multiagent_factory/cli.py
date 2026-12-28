@@ -334,15 +334,18 @@ def _cmd_init(args: argparse.Namespace) -> int:
     _copy_tree(source, dest, written, args.builder, args.reviewer)
     ignored = _ensure_gitignore(dest)
     top = _point_at_repository(dest)
+    npm = _use_npm_test(dest, dest / top)
     for path in sorted(written):
         _Out.out(f"wrote {path}")
     if ignored:
         _Out.out(f"added .factory/ to {dest / '.gitignore'}")
     if top:
         _Out.out(f'set repository.path = "{top}", because the project starts there')
+    if npm:
+        _Out.out('set repository.test_cmd = "npm test", because the project has a package.json')
     _Out.out("")
     _Out.out(f"Example '{args.example}' written to {dest.resolve()}. Next:")
-    _Out.out("  1. Edit factory.toml: set repository.github and repository.test_cmd.")
+    _Out.out("  1. Edit factory.toml: set repository.github, and check repository.test_cmd.")
     _Out.out("  2. Commit and push the new files and .gitignore.")
     _Out.out("  3. factory doctor")
     _Out.out('  4. factory run --request "describe a small change" --dry-run')
@@ -361,6 +364,18 @@ def _point_at_repository(dest: Path) -> str:
     text = re.sub(r'^path = "\."', f'path = "{up}"', text, count=1, flags=re.MULTILINE)
     path.write_text(text, encoding="utf-8", newline="\n")
     return up
+
+
+def _use_npm_test(dest: Path, project: Path) -> bool:
+    """Set ``npm test`` for a project that has a package.json and is not a Python project."""
+    python = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
+    if not (project / "package.json").is_file() or any((project / p).is_file() for p in python):
+        return False
+    path = dest / DEFAULT_CONFIG
+    text = path.read_text(encoding="utf-8")
+    text = re.sub(r'^test_cmd = "[^"]*"', 'test_cmd = "npm test"', text, count=1, flags=re.M)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return True
 
 
 def _ensure_gitignore(dest: Path) -> bool:

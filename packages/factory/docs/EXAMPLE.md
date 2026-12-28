@@ -1,6 +1,6 @@
 # One finished example
 
-This change was made by the factory on 21 to 27 December 2026, in a small private practice project with a `pager` module. `codex` built it and `agy` reviewed it. The texts are shortened; the code is unchanged. The change stayed on the computer and was not published. You can read [the whole change](example/change.diff) and [the draft the factory wrote for it](example/draft.md), both unedited. The draft is in the older, shorter layout.
+This change was made by the factory on 21 to 27 December 2026, in a small private practice project with a `pager` module. `codex` built it and `agy` reviewed it. The texts are shortened; the code is unchanged. The change stayed on the computer and was not published. You can read [the whole change](example/change.diff) and [the draft the factory wrote for it](example/draft.md), both unedited. The draft is in the older, shorter layout. Its first lines are the builder's own words, written before the factory's test run; the table below them shows that run, which passed.
 
 It was made before the stricter test checks existed. We ran the tests again by hand on a fresh copy: all 10 passed, and 6,560 combinations of inputs gave the same rows as a separately written check.
 
@@ -28,7 +28,7 @@ The factory decided that this needed a description first. It wrote one, stopped,
 
 ## 3. The change
 
-47 lines of code and 78 lines of tests. The first try ran out of time; this is the second. The heart of it:
+47 lines of code and 78 lines of tests. A first run ran out of time. This is the second run, which passed on its first attempt. The heart of it:
 
 ```python
 nearby = range(

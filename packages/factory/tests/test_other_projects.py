@@ -10,7 +10,9 @@ import pytest
 from multiagent_factory import changes
 from multiagent_factory.config import FactoryConfig
 from multiagent_factory.engine import BuiltinEngine, Git, _name_of
+from multiagent_factory.outgoing import assigns_secret, looks_secret
 from multiagent_factory.proc import run_process
+from multiagent_factory.records import WorkItem, visible
 from multiagent_factory.testrun import Command, nested_packages, use_the_copy
 from tests.fakes import FakeHarness
 from tests.helpers import git
@@ -72,3 +74,82 @@ def test_notes_stay_away_when_there_is_nothing_to_say() -> None:
     assert changes.idle_tests_note(added, 1, 2) == "" and changes.idle_tests_note([], 1, 1) == ""
     assert changes.ignored_note([]) == ""
     assert _name_of("FAILED tests/a.py::b - assert 1 == 2") == "FAILED tests/a.py::b"
+
+
+def test_files_that_the_projects_own_tests_make_are_not_in_the_change(
+    project: FactoryConfig,
+    tmp_path: Path,
+) -> None:
+    test = project.repo_path / "tests" / "test_old.py"
+    test.write_text(
+        "from pathlib import Path\n\n\ndef test_export():\n"
+        "    Path('export.csv').write_text('a,b')\n    Path('thing.lock').write_text('new')\n"
+    )
+    (project.repo_path / "thing.lock").write_text("old")
+    git(project.repo_path, "add", "-A")
+    git(project.repo_path, "commit", "-q", "-m", "a test that writes")
+    outcome = BuiltinEngine(Git()).implement(
+        make_request(project, FakeHarness("claude", [writer({"two.py": "x = 2\n"})]), tmp_path)
+    )
+    assert outcome.success, outcome.detail
+    names = git(project.repo_path, "diff", "--name-only", f"main...{outcome.branch}").split()
+    assert names == ["two.py"]
+
+
+def test_a_key_is_found_in_a_file_that_git_does_not_diff(
+    project: FactoryConfig,
+    tmp_path: Path,
+) -> None:
+    (project.repo_path / ".gitattributes").write_text("*.lock -diff\n")
+    (project.repo_path / "app.lock").write_text("one\n")
+    git(project.repo_path, "add", "-A")
+    git(project.repo_path, "commit", "-q", "-m", "lock")
+    files = {"app.lock": "one\nghp_" + "a1B2" * 9 + "\n"}
+    harness = FakeHarness("claude", [writer(files)] * 2)
+    outcome = BuiltinEngine(Git()).implement(make_request(project, harness, tmp_path))
+    assert not outcome.success and "app.lock adds text in the format of a key" in outcome.detail
+
+
+@pytest.mark.parametrize(
+    ("line", "real"),
+    [
+        ('DB_PASSWORD = "S3cretPass!word99"', True),
+        ('  "api_key": "9f8e7d6c5b4a",', True),
+        ("password: str = 'hunter2hunter2'", True),
+        ('password = os.environ["DB_PASSWORD_1"]', False),
+        ('password = "your-password-1"', False),
+        ('SECRET_NAME = "database"', False),
+        ('token_url = "https://a.example/1"', False),
+    ],
+)
+def test_passwords_in_code(line: str, real: bool) -> None:
+    assert assigns_secret(line) is real
+    problems = changes.private_data([("app.py", line)], [], [])
+    assert bool(problems) is real
+    assert changes.private_data([("tests/test_app.py", line)], [], []) == []
+
+
+def test_more_key_formats_are_known() -> None:
+    body = "a1B2" * 9
+    for key in (f"npm_{body}", f"hf_{body}", f"whsec_{body}", f"SG.{body}.{body}"):
+        assert looks_secret(key)
+    assert not looks_secret("npm_config_registry") and not looks_secret("hf_hub_download")
+
+
+def test_a_package_that_only_this_computer_has_is_named(tmp_path: Path) -> None:
+    repo, copy = tmp_path / "repo", tmp_path / "copy"
+    for name in ("extra", "listed"):
+        (repo / "node_modules" / name).mkdir(parents=True)
+        (repo / "node_modules" / name / "package.json").write_text("{}")
+    copy.mkdir()
+    (copy / "package.json").write_text('{"name": "a", "devDependencies": {"listed": "1"}}')
+    added = [("a.js", "const x = require('extra').hi"), ("b.ts", 'import y from "listed"')]
+    note = changes.undeclared_note(added, copy, repo)
+    assert "extra" in note and "listed," not in note
+    assert changes.undeclared_note(added[1:], copy, repo) == ""
+
+
+def test_hidden_characters_in_an_issue_are_shown() -> None:
+    item = WorkItem("issue", "Fix", "a\u200bb\rc\U000e0041\r\nd", number=1)
+    assert "a<U+200B>b<U+000D>c<U+E0041>\nd" in item.render()
+    assert visible("caf\u00e9 \U0001f600\n\tok") == "caf\u00e9 \U0001f600\n\tok"

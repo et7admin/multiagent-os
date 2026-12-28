@@ -62,7 +62,8 @@ def test_an_approved_description_is_enough(factory_dir: Path, repo: Path) -> Non
         claude=[stage_json("spec"), stage_json(""), stage_json("implement"), stage_json("end")],
         codex=[stage_json("handoff")],
     )
-    rig.runner.start(WorkRequest(issue=42), OPTS)
+    waiting = rig.runner.start(WorkRequest(issue=42), OPTS)
+    assert "Written by eve" in waiting.details and "Please add the thing." in waiting.details
     assert rig.runner.resume("run-1", "approved", OPTS).status is Status.HANDED_OFF
 
 

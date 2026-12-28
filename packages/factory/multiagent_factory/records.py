@@ -9,6 +9,7 @@ import secrets
 import sys
 import tempfile
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -70,6 +71,16 @@ def atomic_write(path: Path, text: str) -> None:
         raise
 
 
+def visible(text: str) -> str:
+    """Show characters that a screen hides, such as ``<U+200B>``: they can carry instructions."""
+    return "".join(
+        f"<U+{ord(c):04X}>"
+        if c not in "\n\t\u200c\u200d" and unicodedata.category(c) in ("Cf", "Cc", "Zl", "Zp", "Co")
+        else c
+        for c in text.replace("\r\n", "\n")
+    )
+
+
 @dataclass
 class WorkItem:
     """What the run is about: a GitHub issue or a free-text request."""
@@ -85,7 +96,10 @@ class WorkItem:
     comments_left_out: int = 0  # comments by people who cannot
 
     def render(self) -> str:
-        """Plain-text rendering for prompts."""
+        """Plain text for prompts and for the person who decides: both see the same."""
+        return visible(self._text())
+
+    def _text(self) -> str:
         if self.kind == "issue":
             head = f"GitHub issue #{self.number}: {self.title}"
             parts = [head, "", self.body.strip() or "(no description)"]

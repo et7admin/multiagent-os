@@ -14,6 +14,8 @@ It drives the agent CLIs you already use (Claude Code, OpenAI Codex, Antigravity
 | It is a quick fix you will read line by line | You want proof that the tests ran, and a second AI's opinion, before you look |
 | The project has no tests | The project has tests that you trust |
 
+Hosted agents, such as GitHub Copilot's coding agent, also go from an issue to a pull request, and need no computer of yours to stay on. This one is for you if you want the work to run on your own machine with the AI programs you already pay for, the tests run again by something other than the AI that wrote the change, and a review by another vendor's AI.
+
 It costs more: the short version makes about 4 AI calls for each change, the full one about 7, and the review uses a second subscription. In our trial, 47 lines of code and their tests took about 7 minutes and 110,000 tokens in the three calls that reported them, after a first try that ran into its 10-minute limit. If things keep failing, the shipped settings allow up to 9 builder calls of 30 minutes each; lower `timeout`, `max_attempts` and `max_stage_visits` in `factory.toml` to cap it.
 
 ## The two parts
@@ -67,7 +69,7 @@ cd path/to/your/repo
 factory init --example single-repo --builder claude --reviewer codex
 ```
 
-Open `factory.toml` and set `github` and `test_cmd`. For an npm project `test_cmd` can be `npm test`. **Commit and push** the new files and `.gitignore`: a draft is only opened from a main branch that GitHub also has. Then create the label that marks requests for the factory:
+Open `factory.toml`, set `github`, and check `test_cmd`: it must pass before you start, because a change is accepted only when every test passes. **Commit and push** the new files and `.gitignore`: a draft is only opened from a main branch that GitHub also has. Then create the label that marks requests for the factory:
 
 ```
 gh label create factory:single-repo
@@ -83,11 +85,18 @@ factory run --request "Fix the off-by-one in pagination" --dry-run
 factory run --request "Fix the off-by-one in pagination"
 ```
 
+Or start from the GitHub issues that have the label:
+
+```
+factory intake
+factory run --issue 42
+```
+
 **What leaves your computer:** the two AIs you chose get your request, and they read your code through their own services, as they always do. They and the tests of what they wrote run as you, so anything else you can read on this computer could be sent too. Nothing goes to GitHub until you add `--publish`, except comments on an issue if you add `--post`. The run stops when it needs you and prints what to type next, including the command that shows you the change. The short name `factory` lasts until you close the window; repeat its line to get it back. More in the [factory README](packages/factory/README.md).
 
 ## Status
 
-Early software. Four small changes have been made with real agents, all on a practice project on Windows: three with `codex` building and `agy` reviewing, one with `claude` building and `codex` reviewing. [What has been tried](packages/factory/README.md#what-has-been-tried) says exactly what has and has not. Start on a repository you don't mind.
+Early software. Four small changes have been made with real agents, all on a private practice project on Windows. One went on to a draft pull request; the other three stayed on the computer. Three were made with `codex` building and `agy` reviewing, one with `claude` building and `codex` reviewing. [What has been tried](packages/factory/README.md#what-has-been-tried) says exactly what has and has not. Start on a repository you don't mind.
 
 It is **not a security sandbox**: the agents, and the tests of what they wrote, run as you. Read [the security notes](packages/factory/SECURITY.md) first.
 

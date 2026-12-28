@@ -9,7 +9,12 @@ import tomllib
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from multiagent_factory.outgoing import hard_to_guess, home_paths, looks_secret
+from multiagent_factory.outgoing import (
+    assigns_secret,
+    hard_to_guess,
+    home_paths,
+    looks_secret,
+)
 from multiagent_factory.proc import split_command
 
 FORBIDDEN_ADDED: tuple[str, ...] = (
@@ -221,6 +226,8 @@ def private_data(
         why = "text in the format of a key" if looks_secret(text) else ""
         if not why and any(s in text for s in known):
             why = "a value that this computer keeps as a secret"
+        if not why and assigns_secret(text) and not is_protected(file, TEST_FILES):
+            why = "what looks like a real password or key"
         if why:
             problems.append(
                 f"secret: {file} adds {why}. A person who knows it is harmless can list the file "
@@ -327,6 +334,45 @@ def idle_tests_note(
     return (
         f"Test files were added ({', '.join(new[:3])}), but no more tests passed than before. "
         "The test command may not run them."
+    )
+
+
+_IMPORTED = re.compile(
+    r"""(?:\bfrom\s*|\brequire\(\s*|\bimport\s*\(?\s*)["']((?:@[\w.-]+/)?[A-Za-z0-9][\w.-]*)"""
+)
+
+
+def undeclared_note(added: Sequence[tuple[str, str]], copy: Path, repo: Path) -> str:
+    """Packages that the change loads and only the checkout's ``node_modules`` happens to have."""
+    wanted = {
+        name
+        for file, line in added
+        if file.endswith((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue"))
+        for name in _IMPORTED.findall(line)
+        if (repo / "node_modules" / name / "package.json").is_file()
+        or (repo / "node_modules" / name / "index.js").is_file()
+    }
+    if not wanted:
+        return ""
+    listed: set[str] = set()
+    for file in copy.rglob("package.json"):
+        if "node_modules" in file.parts[len(copy.parts) :]:
+            continue
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for key, value in data.items() if isinstance(data, dict) else ():
+            if key == "name":
+                listed.add(str(value))
+            elif key.lower().endswith("dependencies"):
+                listed.update(value)
+    missing = sorted(wanted - listed)
+    if not missing:
+        return ""
+    return (
+        f"The change uses {', '.join(missing[:5])}, which no package.json lists. The tests found it "
+        "in this computer's node_modules; it will be missing everywhere else."
     )
 
 

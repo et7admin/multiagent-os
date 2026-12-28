@@ -542,7 +542,10 @@ class Runner:
             self.store.append_event(
                 state.run_id, "stage_started", stage=name, visit=visit, kind=stage.kind
             )
-            self.log(f"stage {name} (visit {visit})")
+            worker = self.config.workers.get(stage.worker or "")
+            limit = max(1, round(self.config.timeout / 60))
+            who = f": {worker.harness} is working, for {limit} minutes at most" if worker else ""
+            self.log(f"stage {name} (visit {visit}){who}")
             started = time.monotonic()
             try:
                 step = self._run_stage(state, stage, visit, options)
@@ -1315,13 +1318,16 @@ def next_steps(state: RunState, store: RunStore) -> list[str]:
             ]
         if pause.kind == "request":
             return [f'build it:  {run} --answer "build"', "leave it:  do nothing"]
+        open_questions = " without answering the questions" if pause.questions else ""
         lines = [
-            f'approve it:  {run} --answer "Approved."',
+            f'approve it{open_questions}:  {run} --answer "Approved."',
             f'change it:   {run} --answer "Change this first: ..."',
             f'stop here:   {run} --answer "Cancel this."',
         ]
         if pause.questions and all(q.recommendation for q in pause.questions):
-            lines.append(f"approve it with every recommended answer:  {run} --accept-recommended")
+            lines.insert(
+                0, f"approve it with every recommended answer:  {run} --accept-recommended"
+            )
         return lines
     if _can_retry(state):
         lines = []
@@ -1354,10 +1360,19 @@ def pause_details(state: RunState, store: RunStore) -> str:
         except OSError:
             return ""
         return f"--- the draft pull request ---\n{draft.strip()}"
+    item = state.work_item
+    stranger = item.kind == "issue" and not item.author_trusted
     parts = [pause.summary.strip()]
     entry = next((e for e in reversed(state.stage_log) if e.stage == pause.stage), None)
     for name, value in (entry.outputs if entry is not None else {}).items():
         parts.append(f"--- {name} ---\n{value.strip()}")
+    if stranger:
+        parts.append(
+            f"--- the issue itself ---\nWritten by {item.author or 'someone unknown'}, who does not "
+            "belong to the repository. The text above is an AI's version of it. If you approve, the "
+            "builder also gets the issue, and what it writes runs as you on this computer. Read "
+            f"it first:\n\n{contract.clip(item.render(), MAX_DESCRIPTION)}"
+        )
     return "\n\n".join(p for p in parts if p)
 
 

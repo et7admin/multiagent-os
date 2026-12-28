@@ -25,6 +25,9 @@ _SECRET_VALUE = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
     r"|(?<![A-Za-z0-9_-])sk-(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{20,}"
     r"|(?<![A-Za-z0-9])[sr]k_live_[A-Za-z0-9]{16,}"
+    r"|(?<![A-Za-z0-9])(?:[sr]k_test_|whsec_|npm_|hf_|GOCSPX-)[A-Za-z0-9_-]{24,}"
+    r"|(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|pypi-AgE[A-Za-z0-9_-]{40,}"
+    r"|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{16,}"
     r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,}"
     r"|eyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----)?",
@@ -40,12 +43,32 @@ _ASSIGNED = re.compile(
     r"[A-Za-z0-9_]*\s*[=:]\s*)(?P<value>[\"']?[^\s\"'`,;(){}<>]{8,}[\"']?)",
     re.IGNORECASE,
 )
+_LITERAL = re.compile(  # password = "...", also in JSON and YAML
+    r"(?:password|passwd|secret|api_?key|access_?key|auth_?token|_token)[A-Za-z0-9_]*[\"']?"
+    r"\s*(?::\s*str\s*)?[=:]\s*(?P<q>[\"'])(?P<value>[^\"'\s]{8,})(?P=q)",
+    re.IGNORECASE,
+)
+_MADE_UP = re.compile(
+    r"example|change_?me|your|dummy|placeholder|sample|fake|redacted|x{4}|\*{3}|1234|[<>{}$%]"
+    r"|^(?:https?:|[./])",
+    re.IGNORECASE,
+)
 _CLOSES = re.compile(r"\b(clos|fix|resolv)(\w*:?\s+)(?=https?://)", re.IGNORECASE)
 
 
 def looks_secret(value: str) -> bool:
     """True for a value in the format of a known key, or a URL with a password in it."""
     return bool(_SECRET_VALUE.search(value) or _URL_LOGIN.search(value))
+
+
+def assigns_secret(line: str) -> bool:
+    """True for code such as ``password = "..."`` with a value that does not look made up."""
+    return any(
+        re.search(r"[0-9]", m["value"])
+        and re.search(r"[A-Za-z]", m["value"])
+        and not _MADE_UP.search(m["value"])
+        for m in _LITERAL.finditer(line)
+    )
 
 
 def hard_to_guess(value: str) -> bool:

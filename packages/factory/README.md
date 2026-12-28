@@ -122,18 +122,18 @@ Each run lives in `.factory/runs/<run-id>/` next to `factory.toml`: `state.json`
 
 ## What "the tests passed" means
 
-The factory runs your `test_cmd` itself, on a **fresh copy of exactly the commit it will deliver**, in a folder where nothing the builder left behind can help. Before that, it rejects a change that:
+The factory runs your `test_cmd` itself, on a **fresh copy of exactly the commit it will deliver**, in a folder without anything the builder left behind. Before that, it rejects a change that:
 
 - is empty, or edits a protected file that already existed. In the examples that means every test file with a common name;
 - adds a skip marker (`pytest.mark.skip`, `xfail`, `# noqa`, `it.only(` and similar);
 - changes a file that decides how tests run: `conftest.py`, `pytest.ini`, `tox.ini`, jest, vitest and similar settings, the test settings in `pyproject.toml`, the scripts in `package.json`, a file named in `test_cmd`, or a module that would be loaded in place of the test tool or the standard library. If a change needs one of these, make it yourself or allow it in `repository.allow_test_setup`;
-- contains a key, a password, or a path in your home folder (`repository.allow_private_data` lists files where such text is harmless);
+- contains a key in a known format, a value from your `.env` files, code such as `password = "..."` with a value that looks real (test files excepted), or a path in your home folder. This goes by patterns, so it can miss one (`repository.allow_private_data` lists files where such text is harmless);
 - adds or changes a file that GitHub or another service would run as soon as it is pushed, such as a workflow. Nobody has read it at that point;
 - comes with an answer that does not say the work is finished.
 
 Everything the builder made becomes **one commit** on the run's own branch, wherever the builder put it. Rejected attempts are not in the history that gets pushed. The reviewer gets the diff of exactly the commit that was tested, and if a reviewer changes files or commits, that is undone.
 
-Python packages of your project are imported from the copy, also when they are installed, as links or as files, and when a script starts the tests. Packages in subfolders need an `__init__.py` for that. In a project with npm, pnpm or yarn workspaces, set `setup_cmd`: without it Node would load the original packages, so the factory stops and says so. If a change touches an existing test whose name follows a common pattern, the draft names the file.
+Python packages of your project are imported from the copy, also when they are installed, as links or as files, and when a script starts the tests. Packages in subfolders need an `__init__.py` for that. In a project with npm, pnpm or yarn workspaces, set `setup_cmd`: without it Node would load the original packages, so the factory stops and says so. Other packages come from the `node_modules` of your checkout when the copy has none, or lacks one. The draft says so when the change loads a package that no `package.json` lists. If a change touches an existing test whose name follows a common pattern, the draft names the file.
 
 A pass also has to run at least as many tests as passed before the change, when the output of the test tool shows the number (pytest, unittest, jest, vitest, `node --test`).
 

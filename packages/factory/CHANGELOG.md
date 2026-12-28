@@ -14,6 +14,11 @@ Fixes from the first runs with real agents and from an audit.
 - A change that contains a key or a path in the home folder is rejected, and a run is always pushed as one commit, so a rejected attempt is not in the history.
 - A run stops when Node would test the original packages of a workspace instead of the changed ones. Counts of passed tests cover every package, and skipped tests are shown.
 - When tests already failed before the change, a run says so and stops after one attempt. The draft says when added test files did not run, and when the builder made files that git ignores.
+- On an issue by a stranger, the pause for the description also shows the issue itself and who wrote it. Hidden characters are shown as `<U+200B>`.
+- A change with `password = "..."`, or with more key formats, is refused. Files that `.gitattributes` keeps out of a diff are checked too.
+- Files made by `setup_cmd` or by your own tests are no longer part of the change.
+- The draft names Node packages that no `package.json` lists.
+- `factory init` sets `npm test` for a Node project, and a run says which AI is working and for how long at most.
 - The draft shows the reviewer's findings and merge risk, not only the summary. A review that says nothing is refused.
 - Works with current versions of `claude`, which refused the answer format the factory sent, so that no run with it could start.
 - Stopping a run while git makes a folder no longer blocks the retry or leaves a half-filled folder in use.
