@@ -84,7 +84,9 @@ def test_leftovers_are_recognised_and_named_once() -> None:
     assert note.count("__pycache__") == 2 and "node_modules/" in note and "x.cpython" not in note
 
 
-def test_secrets_and_the_home_folder_never_enter_a_change() -> None:
+def test_secrets_and_the_home_folder_never_enter_a_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A named home: build machines have one that names nobody, which is left alone.
+    monkeypatch.setattr(Path, "home", lambda: Path("/home/some-person"))
     home = str(Path.home())
     added = [
         ("a.py", "KEY = '" + "AKIA" + "ABCDEFGHIJKLMNOP'"),

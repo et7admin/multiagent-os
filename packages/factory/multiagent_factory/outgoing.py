@@ -128,6 +128,8 @@ def home_paths(home: Path | None = None) -> list[str]:
     forward = text.replace("\\", "/")
     forms = {text, forward, text.replace("\\", "\\\\")}
     if re.match(r"^[A-Za-z]:/", forward):
+        back = forward.replace("/", "\\")
+        forms |= {back, back.replace("\\", "\\\\")}
         forms.add(f"/{forward[0].lower()}{forward[2:]}")
     return sorted(forms, key=len, reverse=True)
 
