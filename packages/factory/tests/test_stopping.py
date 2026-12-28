@@ -17,10 +17,11 @@ from multiagent_factory.records import RunState
 from multiagent_factory.runner import RunOptions, WorkRequest, _can_retry, next_steps
 from multiagent_factory.statuses import Status
 from multiagent_factory.testrun import fresh_copy
-from tests.fakes import FakeEngine, FakeGitHub, FakeHarness, stage_json
-from tests.helpers import git
+from tests.fakes import FakeEngine, FakeGitHub, FakeHarness, passing_outcome, stage_json
+from tests.helpers import DEFAULT_STAGES, git
 from tests.rig import make_rig
 from tests.test_engine_builtin import make_request, writer
+from tests.test_pr_stage import add_origin
 from tests.test_runner import OPTS, REQ, branch_outcome
 from tests.test_same_change import GOOD, project
 
@@ -136,3 +137,101 @@ def test_output_that_nobody_reads_does_not_stop_a_run(monkeypatch: pytest.Monkey
     monkeypatch.setattr(sys, "stdout", Closed())
     cli._Out.out("one")
     cli._Out.out("two")
+
+
+def test_unfinished_work_is_still_there_after_a_kill(project, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    from multiagent_factory.engine import BuiltinEngine
+
+    seen: list[bool] = []
+
+    def looks(call):  # type: ignore[no-untyped-def]
+        seen.append((Path(call.cwd) / "half.py").is_file())
+        return writer({"two.py": "x = 2\n"})(call)
+
+    request: EngineRequest = make_request(project, FakeHarness("claude", [looks]), tmp_path)
+    worktree = request.run_dir / "worktree"
+    branch = f"factory/{request.run_id}"
+    git(project.repo_path, "worktree", "add", "-q", "-b", branch, str(worktree), "main")
+    (worktree / "half.py").write_text("h = 1\n")
+    outcome = BuiltinEngine(Git()).implement(request)
+    assert outcome.success and seen == [True]
+
+
+def waiting_to_publish(factory_dir: Path, repo: Path, tmp_path: Path):  # type: ignore[no-untyped-def]
+    """A run that waits at the publish gate, with a worktree of its own."""
+    folder = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "factory/mine", str(folder), "main")
+    (folder / "f.txt").write_text("hello\n")
+    git(folder, "add", "f.txt")
+    git(folder, "commit", "-q", "-m", "work")
+    outcome = passing_outcome(
+        branch="factory/mine", head_commit=git(folder, "rev-parse", "HEAD").strip()
+    )
+    outcome.worktree = str(folder)
+    outcome.base_commit = git(repo, "rev-parse", "main").strip()
+    rig = make_rig(
+        factory_dir,
+        repo,
+        stages=DEFAULT_STAGES,
+        claude=[stage_json("implement"), stage_json("", "report")],
+        codex=[stage_json("pr", "no findings")],
+        engine=FakeEngine([outcome]),
+    )
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "clone", "-q", "--bare", str(repo), str(origin))
+    add_origin(repo, origin)
+    waiting = rig.runner.start(REQ, RunOptions())
+    assert waiting.status is Status.WAITING_ON_HUMAN, waiting.message
+    return rig, folder, waiting.run_id
+
+
+def test_unsaved_work_in_the_checkout_does_not_stop_an_answer(
+    factory_dir: Path, fresh_repo: Path, tmp_path: Path
+) -> None:
+    rig, _, run_id = waiting_to_publish(factory_dir, fresh_repo, tmp_path)
+    (fresh_repo / "my-notes.txt").write_text("mine")
+    answered = rig.runner.resume(run_id, "publish", RunOptions())
+    assert answered.status is not Status.PREFLIGHT_FAILED, answered.message
+
+
+def test_a_persons_edits_stop_the_publishing_and_stay(
+    factory_dir: Path, fresh_repo: Path, tmp_path: Path
+) -> None:
+    rig, folder, run_id = waiting_to_publish(factory_dir, fresh_repo, tmp_path)
+    readme = next(p for p in folder.iterdir() if p.is_file() and p.name != ".git")
+    readme.write_text("polished by hand")
+    refused = rig.runner.resume(run_id, "publish", RunOptions(publish=True))
+    assert refused.status is Status.PUBLISH_FAILED and readme.name in refused.message
+    assert readme.read_text() == "polished by hand"
+
+
+def test_tidying_keeps_what_was_edited_before(
+    factory_dir: Path, fresh_repo: Path, tmp_path: Path
+) -> None:
+    rig, folder, run_id = waiting_to_publish(factory_dir, fresh_repo, tmp_path)
+    state = rig.store.load(run_id)
+    files = [p for p in folder.iterdir() if p.is_file() and p.name != ".git"]
+    (folder / "mine.py").write_text("mine")
+    before = rig.runner._position(state)
+    dirt = rig.runner._dirt(folder)
+    files[0].write_text("by the reviewer")
+    (folder / "junk.py").write_text("junk")
+    git(folder, "add", "junk.py")
+    git(folder, "commit", "-q", "-m", "by the reviewer")
+    rig.runner._tidy(state, before, dirt)
+    assert rig.runner._position(state) == before and list(rig.runner._dirt(folder)) == ["mine.py"]
+
+
+def test_a_rebased_main_gets_advice_that_works(
+    factory_dir: Path, fresh_repo: Path, tmp_path: Path
+) -> None:
+    rig, _, run_id = waiting_to_publish(factory_dir, fresh_repo, tmp_path)
+    state = rig.store.load(run_id)
+    root = git(fresh_repo, "commit-tree", "-m", "root", "main^{tree}").strip()
+    git(fresh_repo, "push", "-q", "origin", f"{root}:refs/heads/spare")
+    git(tmp_path / "origin.git", "update-ref", "refs/heads/main", root)
+    git(fresh_repo, "commit", "-q", "--amend", "-m", "rewritten")
+    git(fresh_repo, "push", "-q", "-f", "origin", "main")
+    refused = rig.runner.resume(run_id, "publish", RunOptions(publish=True))
+    assert refused.status is Status.PUBLISH_FAILED
+    assert f"git cherry-pick {state.head_commit[:8]}" in refused.message, refused.message

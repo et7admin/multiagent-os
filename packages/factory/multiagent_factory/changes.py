@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import tomllib
@@ -160,8 +161,14 @@ def is_protected(path: str, patterns: Sequence[str]) -> bool:
     return any(glob_to_regex(p).match(normal) for p in patterns)
 
 
+_DEVICE = re.compile(r"con|prn|aux|nul|com[0-9]|lpt[0-9]", re.IGNORECASE)
+
+
 def is_leftover(path: str) -> bool:
     """True for a file that a tool made and that does not belong in a change."""
+    name = path.replace("\\", "/").rpartition("/")[2]
+    if os.name == "nt" and _DEVICE.fullmatch(name):  # from "> nul" in Git Bash; git cannot add it
+        return True
     return is_protected(path, LEFTOVERS)
 
 

@@ -19,6 +19,9 @@ Fixes from the first runs with real agents and from an audit.
 - Files made by `setup_cmd` or by your own tests are no longer part of the change.
 - The draft names Node packages that no `package.json` lists.
 - `factory init` sets `npm test` for a Node project, and a run says which AI is working and for how long at most.
+- Edits that a person makes in a run's folder are never deleted. Publishing stops and names them.
+- When the base branch was rebased during a run, the message says how to bring the change over.
+- On Windows a file called `nul`, which some commands make by accident, no longer fails the run.
 - The draft shows the reviewer's findings and merge risk, not only the summary. A review that says nothing is refused.
 - Works with current versions of `claude`, which refused the answer format the factory sent, so that no run with it could start.
 - Stopping a run while git makes a folder no longer blocks the retry or leaves a half-filled folder in use.

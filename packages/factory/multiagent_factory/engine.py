@@ -60,7 +60,7 @@ from multiagent_factory.testrun import (
 from multiagent_factory.usage import make_invocation, usage_from_counts
 
 FEEDBACK_BYTES = 8 * 1024
-GIT_TIMEOUT = 120
+GIT_TIMEOUT = 600  # a large repository on a slow disk takes minutes
 KIT_BINARY = "multiagent-kit"
 KIT_GOAL_LIMIT = 20_000
 KIT_SUCCESS = frozenset({"passed", "passed_unreviewed"})
@@ -143,7 +143,9 @@ class Git:
     def out(self, args: Sequence[str], cwd: Path, *, timeout: int = GIT_TIMEOUT) -> str:
         """Run git and return stdout; raise :class:`GitError` on a non-zero exit."""
         result = self.run(args, cwd, timeout=timeout)
-        if result.timed_out or result.exit_code != 0:
+        if result.timed_out:
+            raise GitError(f"git {' '.join(args[:2])} was stopped after {timeout} seconds")
+        if result.exit_code != 0:
             raise GitError(
                 f"git {' '.join(args[:2])} failed (exit {result.exit_code})",
                 detail=(result.stderr or result.stdout).strip(),
@@ -474,6 +476,18 @@ def failure_reason(result: ProcResult, limit: int = 300) -> str:
 
 
 _NOT_THE_BUILDERS = "made-by-setup.json"
+
+
+def own_edits(git: Git, worktree: Path, artifacts: Path) -> list[str]:
+    """Files in the run's folder that somebody changed after the factory made its commit."""
+    if not (worktree / ".git").exists():
+        return []
+    changed = git.out(["diff", "--name-only", "-z", "HEAD"], worktree).split("\0")
+    if (artifacts / _NOT_THE_BUILDERS).is_file():
+        made = _read_made(artifacts / _NOT_THE_BUILDERS)
+        listed = git.out(["ls-files", "--others", "--exclude-standard", "-z"], worktree)
+        changed += [p for p in listed.split("\0") if p not in made and not is_leftover(p)]
+    return [p for p in changed if p]
 
 
 def _read_made(path: Path) -> dict[str, list[int]]:

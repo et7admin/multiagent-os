@@ -38,6 +38,7 @@ from multiagent_factory.engine import (
     PreviousWork,
     failure_reason,
     make_engine,
+    own_edits,
 )
 from multiagent_factory.github import OWN_COMMENT, GitHubClient, GitHubError, Issue
 from multiagent_factory.harness import (
@@ -697,26 +698,72 @@ class Runner:
         except GitError:
             return None
 
-    def _tidy(self, state: RunState, before: tuple[Path, str, str] | None) -> None:
-        """Undo what a read-only stage left in the run's own worktree, commits included."""
+    def _dirt(self, folder: Path) -> dict[str, tuple[int, int]]:
+        """Every file that differs from the commit there, with its size and time of change."""
+        found: dict[str, tuple[int, int]] = {}
+        listed = self.git.out(["diff", "--name-only", "-z", "HEAD"], folder)
+        listed += self.git.out(["ls-files", "--others", "--exclude-standard", "-z"], folder)
+        for path in filter(None, listed.split("\0")):
+            try:
+                info = (folder / path).lstat()
+                found[path] = (info.st_size, info.st_mtime_ns)
+            except OSError:
+                found[path] = (-1, -1)
+        return found
+
+    def _tidy(
+        self,
+        state: RunState,
+        before: tuple[Path, str, str] | None,
+        dirt: dict[str, tuple[int, int]],
+    ) -> None:
+        """Undo what a read-only stage left in the run's own worktree, commits included.
+
+        Files that differed before the stage are left alone: a person may have edited them.
+        """
         if before is None:
             return
         folder, branch, commit = before
         try:
-            clean, detail = self.git.is_clean(folder)
-            if not clean:
-                self.git.out(["checkout", "-q", "HEAD", "--", "."], folder)
-                self.git.out(["clean", "-fdq"], folder)
-            if self._position(state) != before:
-                detail = f"{detail} (it also moved the branch)".strip()
+            if moved := self._position(state) != before:
                 back = ["-B", branch, commit] if branch else ["--detach", commit]
+                self.git.out(["checkout", "-q", "--detach"], folder)  # move no other branch
+                self.git.out(["reset", "-q", "--soft", commit], folder)
                 self.git.out(["checkout", "-q", *back], folder)
-            elif clean:
-                return
+            now = self._dirt(folder)
+            undo = [p for p in now if p not in dirt]
+            tracked = self.git.out(["ls-tree", "-r", "-z", "--name-only", commit], folder)
+            known = set(tracked.split("\0"))
+            old = [p for p in undo if p in known]
+            for start in range(0, len(old), 50):
+                some = old[start : start + 50]
+                self.git.out(["--literal-pathspecs", "checkout", commit, "--", *some], folder)
+            new = [p for p in undo if p not in known]
+            for start in range(0, len(new), 50):
+                some = new[start : start + 50]
+                self.git.out(
+                    [
+                        "--literal-pathspecs",
+                        "rm",
+                        "-q",
+                        "--cached",
+                        "--ignore-unmatch",
+                        "--",
+                        *some,
+                    ],
+                    folder,
+                )
+                self.git.out(["--literal-pathspecs", "clean", "-fdq", "--", *some], folder)
         except GitError as exc:
-            self.log(f"warning: could not tidy the worktree: {exc}")
+            self.log(f"warning: could not tidy the worktree: {exc} {exc.detail}")
             return
-        self.log(f"warning: a read-only stage changed files, which were put back: {detail[:200]}")
+        if undo or moved:
+            what = ", ".join(undo[:5]) + (" (it also moved the branch)" if moved else "")
+            self.log(f"warning: a read-only stage changed files, which were put back: {what}")
+        if both := [p for p in dirt if now.get(p) != dirt[p]]:
+            self.log(
+                f"warning: files that were already edited changed again: {', '.join(both[:5])}"
+            )
 
     def _invoke(
         self,
@@ -872,10 +919,11 @@ class Runner:
             ),
         )
         before = self._position(state)
+        dirt = self._dirt(before[0]) if before else {}
         try:
             parsed = self._invoke(state, stage, worker, prompt)
         finally:
-            self._tidy(state, before)
+            self._tidy(state, before, dirt)
         gate = stage.gate
         self._check_route(stage, parsed.route, gated=gate is not None)
         if worker.role == "review" and not parsed.summary.strip():
@@ -1149,6 +1197,16 @@ class Runner:
             raise FactoryError(
                 Status.PUBLISH_FAILED, f"cannot find 'origin/{cfg.base_branch}' after fetching it"
             )
+        gone = ["merge-base", "--is-ancestor", state.base_commit, cfg.base_branch]
+        if commits and state.base_commit and self.git.run(gone, cfg.repo_path).exit_code == 1:
+            raise FactoryError(
+                Status.PUBLISH_FAILED,
+                f"nothing was pushed: '{cfg.base_branch}' was rebased or amended after this run "
+                f"started, so the run's first commit ({state.base_commit[:8]}) is no longer in it. "
+                "The factory publishes only what it tested. Start a new run, or bring the change "
+                f"over yourself, test it and push it: git switch -c factory-change "
+                f"{cfg.base_branch}, then git cherry-pick {state.head_commit[:8]}",
+            )
         if commits:
             raise FactoryError(
                 Status.PUBLISH_FAILED,
@@ -1168,9 +1226,31 @@ class Runner:
             raise FactoryError(
                 Status.PUBLISH_FAILED,
                 f"nothing was pushed: branch '{state.branch}' is at {head[:8]}, but the factory "
-                f"tested {state.head_commit[:8] or 'no recorded commit'}. Put it back with "
-                f"'git branch -f {state.branch} {state.head_commit[:8]}', or push it yourself",
+                f"tested {state.head_commit[:8] or 'no recorded commit'}. Push it yourself, or "
+                "keep the newer commits under another name and put the branch back: "
+                f"git branch my-edits {head[:8]}, then {self._put_back(state)}",
             )
+        try:
+            edits = own_edits(
+                self.git, Path(state.worktree), self.store.run_dir(state.run_id) / "implement"
+            )
+        except GitError:
+            edits = []
+        if edits:
+            raise FactoryError(
+                Status.PUBLISH_FAILED,
+                f"nothing was pushed: {', '.join(edits[:5])} changed after the tests, in "
+                f"{state.worktree}. The factory publishes only what it tested. To publish without "
+                "these edits, move or undo them and resume. To keep them, commit them there and "
+                f"push the branch yourself: git push origin {state.branch}",
+            )
+
+    def _put_back(self, state: RunState) -> str:
+        """The command that sets the run's branch to the tested commit, also while it is in use."""
+        commit = state.head_commit[:8]
+        if state.worktree and (Path(state.worktree) / ".git").exists():
+            return f'git -C "{state.worktree}" reset --keep {commit}'
+        return f"git branch -f {state.branch} {commit}"
 
     def _publish(self, state: RunState, body: str) -> str:
         """Push the branch (never forced) and create or update the draft PR."""
@@ -1338,7 +1418,7 @@ def next_steps(state: RunState, store: RunStore) -> list[str]:
                 )
             return [*lines, f"allow one more round:   factory retry {state.run_id}"]
         last = state.checks[-1] if state.checks else None
-        if state.status == Status.IMPLEMENT_FAILED.value and last is not None and last.log:
+        if state.status == Status.IMPLEMENT_FAILED.value and last and last.exit_code and last.log:
             log = store.run_dir(state.run_id) / "implement" / last.log
             if log.is_file():
                 lines.append(f"read the whole test output:  {short_path(log)}")
