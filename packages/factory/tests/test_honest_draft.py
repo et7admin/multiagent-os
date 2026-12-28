@@ -10,7 +10,7 @@ import pytest
 
 from multiagent_factory import changes
 from multiagent_factory.doctor import _commit_hooks, _node_setup
-from multiagent_factory.engine import Git
+from multiagent_factory.engine import NEUTRAL_IDENTITY, Git
 from multiagent_factory.outgoing import inert, local_secrets, redact
 from multiagent_factory.records import Answer
 from multiagent_factory.runner import (
@@ -143,7 +143,7 @@ def test_the_projects_hooks_do_not_run_but_are_named(fresh_repo: Path) -> None:
     hook.chmod(0o755)
     (fresh_repo / "new.txt").write_text("x")
     Git().out(["add", "new.txt"], fresh_repo)
-    Git().out(["commit", "-m", "x"], fresh_repo)
+    Git().out([*NEUTRAL_IDENTITY, "commit", "-m", "x"], fresh_repo)
     assert _commit_hooks(Git(), fresh_repo) == ["pre-commit"]
 
 

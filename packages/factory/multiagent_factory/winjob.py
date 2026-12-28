@@ -48,6 +48,33 @@ if sys.platform == "win32":
     _kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
     _kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
 
+    def _hold(proc: subprocess.Popen[bytes]) -> int | None:
+        """Put ``proc`` in a new job object and return its handle, or None when that fails."""
+        with contextlib.suppress(OSError, AttributeError):
+            handle: int | None = _kernel.CreateJobObjectW(None, None)
+            if not handle:
+                return None
+            limits = _Extended()
+            limits.BasicLimitInformation.LimitFlags = _KILL_ON_CLOSE
+            ready = _kernel.SetInformationJobObject(
+                handle, _EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)
+            ) and _kernel.AssignProcessToJobObject(handle, int(proc._handle))  # type: ignore[attr-defined]
+            if ready:
+                return handle
+            _kernel.CloseHandle(handle)
+        return None
+
+    def _release(handle: int) -> None:
+        _kernel.CloseHandle(handle)
+
+else:
+
+    def _hold(proc: subprocess.Popen[bytes]) -> int | None:
+        return None
+
+    def _release(handle: int) -> None:
+        return None
+
 
 class Job:
     """Holds ``proc`` and its descendants. Closing it, or the end of the factory, ends them all.
@@ -56,25 +83,10 @@ class Job:
     """
 
     def __init__(self, proc: subprocess.Popen[bytes]) -> None:
-        self._handle: int | None = None
-        if sys.platform != "win32":
-            return
-        with contextlib.suppress(OSError, AttributeError):
-            handle = _kernel.CreateJobObjectW(None, None)
-            if not handle:
-                return
-            limits = _Extended()
-            limits.BasicLimitInformation.LimitFlags = _KILL_ON_CLOSE
-            ready = _kernel.SetInformationJobObject(
-                handle, _EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)
-            ) and _kernel.AssignProcessToJobObject(handle, int(proc._handle))  # type: ignore[attr-defined]
-            if ready:
-                self._handle = handle
-            else:
-                _kernel.CloseHandle(handle)
+        self._handle = _hold(proc)
 
     def close(self) -> None:
         """End whatever is still running."""
-        if sys.platform == "win32" and self._handle is not None:
-            _kernel.CloseHandle(self._handle)
+        if self._handle is not None:
+            _release(self._handle)
             self._handle = None

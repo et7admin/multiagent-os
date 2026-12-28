@@ -113,7 +113,8 @@ def test_leftovers_stay_out_and_are_named(factory_dir: Path, project: Path, tmp_
     outcome = build(configure(factory_dir, project), tmp_path, writer(files))
     assert outcome.success, outcome.detail
     assert git(project, "diff", "--name-only", "main", outcome.branch).split() == ["pager.py"]
-    assert sorted(outcome.left_out) == ["__pycache__/pager.pyc", "node_modules/a/i.js"]
+    # The tests' own Python may leave more of its files there.
+    assert {"__pycache__/pager.pyc", "node_modules/a/i.js"} <= set(outcome.left_out)
 
 
 def test_the_setup_command_prepares_every_copy(
